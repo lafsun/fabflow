@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FabDraw</title>
+    <style>
+      html,
+      body,
+      #root {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        width: 100%;
+        overflow: hidden;
+      }
+      button {
+        padding: 6px 12px;
+        border: 1px solid #d1d5db;
+        border-radius: 6px;
+        background: #ffffff;
+        cursor: pointer;
+        font-size: 13px;
+      }
+      button:hover:not(:disabled) {
+        background: #f3f4f6;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .fabdraw-canvas {
+        flex: 1 1 auto;
+        width: 100%;
+        background: #ffffff;
+        cursor: default;
+        display: block;
+        /* 拖拽节点/框选时禁止选中文本 */
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      /* 按钮触发的视图变化：世界变换平滑过渡 */
+      .fabdraw-world-animating {
+        transition: transform 180ms ease-out;
+      }
+      /* 空格按住时：抓手光标提示可平移 */
+      .fabdraw-canvas-panning { cursor: grab; }
+      /* 正在平移 / 拖拽节点时：抓取中 */
+      .fabdraw-canvas-dragging { cursor: grabbing !important; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/App.fs.js"></script>
+  </body>
+</html>
