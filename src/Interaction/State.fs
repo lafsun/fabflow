@@ -46,10 +46,15 @@ type DragSession =
         additive: bool
     /// 拖动节点。
     | DraggingNodes of DragNodesState
-    /// 从节点连接柄拖出连线：源节点、起始柄侧、当前鼠标世界坐标、悬停目标节点。
+    /// 拖拽调整大小柄改变单个节点尺寸。
+    | ResizingNode of
+        nodeId: NodeId *
+        handle: ResizeHandle *
+        diagramBefore: Diagram
+    /// 从节点连接端口拖出连线：源节点、源端口、当前鼠标世界坐标、悬停目标节点。
     | Connecting of
         sourceId: NodeId *
-        side: HandleSide *
+        sourcePort: PortSide *
         current: Vec2 *
         targetId: NodeId option
 
@@ -73,6 +78,11 @@ type SelectionState =
 
     static member Empty =
         { nodeIds = Set.empty; edgeIds = Set.empty }
+
+/// 正在内联编辑的文本目标：节点标题或边标签。
+type EditTarget =
+    | EditingNode of NodeId
+    | EditingEdge of EdgeId
 
 /// 撤销/重做历史。past 为更早的状态，future 为被撤销的状态。
 type History =
@@ -113,12 +123,20 @@ type Model =
       /// 拖拽节点时的对齐辅助线（世界坐标），无对齐时为空。
       guides: Guide list
       /// 右键上下文菜单；None 表示隐藏。
-      contextMenu: ContextMenu option }
+      contextMenu: ContextMenu option
+      /// 当前内联编辑的文本目标；None 表示未编辑。
+      editing: EditTarget option
+      /// 鼠标悬停的节点 id；用于只在悬停节点上显示连接端口。
+      hoveredNodeId: NodeId option }
 
 type Msg =
     | NodeMouseDown of NodeId * screenX: float * screenY: float * additive: bool
-    /// 在节点连接柄上按下：开始拖出一条连线。side 为起始柄侧。
-    | HandleMouseDown of NodeId * HandleSide * screenX: float * screenY: float
+    /// 在节点连接端口上按下：开始拖出一条连线。port 为源端口方位。
+    | PortMouseDown of NodeId * PortSide * screenX: float * screenY: float
+    /// 鼠标进入/离开节点（控制连接端口显隐）。
+    | NodeHover of NodeId option
+    /// 在节点调整大小柄上按下：开始拖拽改变节点尺寸。
+    | ResizeMouseDown of NodeId * ResizeHandle * screenX: float * screenY: float
     /// 点击边（线段）：选中该边；additive 为 Shift/Ctrl 时切换选择。
     | EdgeMouseDown of EdgeId * additive: bool
     | BackgroundMouseDown of screenX: float * screenY: float * additive: bool
@@ -155,6 +173,13 @@ type Msg =
     | ToggleGuides
     | KeyDown of key: string * ctrlKey: bool * shiftKey: bool * targetTag: string
     | KeyUp of key: string
+    // 内联文本编辑
+    /// 双击进入编辑：双击命中的节点/边（二选一）。
+    | StartEdit of nodeId: NodeId option * edgeId: EdgeId option
+    /// 提交编辑文本（Enter / 失焦）。
+    | CommitEdit of text: string
+    /// 取消编辑（Escape）。
+    | CancelEdit
 
 /// 屏幕坐标 → 世界坐标（用于把鼠标事件换算到图元坐标系）。
 let screenToWorld (vp: Viewport) (screen: Vec2) : Vec2 =
@@ -166,6 +191,10 @@ let private clamp (lo: float) (hi: float) (v: float) =
 
 /// 判定点击与拖拽的位移阈值（屏幕像素），用于区分「点击选择」与「拖拽」。
 let private DragThreshold = 4.0
+
+/// 节点尺寸下限（世界单位），防止调整到不可见。
+let private MinNodeWidth = 48.0
+let private MinNodeHeight = 32.0
 
 /// 由两个屏幕角点构造世界坐标系下的矩形（规范化方向）。
 let private worldRect (vp: Viewport) (a: Vec2) (b: Vec2) : Rect =
@@ -208,6 +237,13 @@ let private nodeAtPoint (diagram: Diagram) (except: NodeId option) (p: Vec2) : N
         && p.y <= n.position.y + n.size.y)
     |> Option.map fst
 
+/// 目标节点上离光标最近的连接端口（连线释放时吸附用）。
+let private nearestPort (n: Node) (p: Vec2) : PortSide =
+    PortSide.all
+    |> List.minBy (fun port ->
+        let q = PortSide.positionOn n.Bounds port
+        (q.x - p.x) ** 2.0 + (q.y - p.y) ** 2.0)
+
 /// 以光标为锚点进行缩放：保持光标处的世界点在屏幕上不动。
 let zoomAt (vp: Viewport) (screen: Vec2) (factor: float) : Viewport =
     let newZoom = clamp 0.2 3.0 (vp.zoom * factor)
@@ -223,6 +259,63 @@ let zoomAt (vp: Viewport) (screen: Vec2) (factor: float) : Viewport =
 /// 将世界坐标吸附到网格。
 let private snapValue (grid: float) (v: float) =
     if grid <= 0.0 then v else round (v / grid) * grid
+
+/// 根据调整柄与鼠标世界坐标，计算新的节点包围盒。
+/// 被拖拽的边跟随鼠标，对边保持固定；结果满足最小尺寸约束。
+/// 若启用网格吸附，先对「会移动的边」吸附到网格。
+let private resizedBounds
+    (snap: bool)
+    (grid: float)
+    (start: Rect)
+    (handle: ResizeHandle)
+    (p: Vec2)
+    : Rect =
+    let snapV v =
+        if snap then snapValue grid v else v
+    // 各柄决定哪些边可移动。
+    let movesLeft =
+        handle = TopLeft || handle = BottomLeft
+    let movesRight =
+        handle = TopRight || handle = BottomRight
+    let movesTop =
+        handle = TopLeft || handle = TopRight
+    let movesBottom =
+        handle = BottomLeft || handle = BottomRight
+    // 先吸附「会移动的边」（中点柄仅移动一个方向）。
+    let rawLeft =
+        if movesLeft then snapV p.x else start.x
+    let rawRight =
+        if movesRight then snapV p.x else start.x + start.width
+    let rawTop =
+        if movesTop then snapV p.y else start.y
+    let rawBottom =
+        if movesBottom then snapV p.y else start.y + start.height
+    // 固定边（拖动左/上边时右/下边为锚点），据此夹住最小尺寸。
+    let left, right =
+        if movesLeft && not movesRight then
+            min rawLeft (start.x + start.width - MinNodeWidth),
+            start.x + start.width
+        elif movesRight && not movesLeft then
+            start.x,
+            max rawRight (start.x + MinNodeWidth)
+        else
+            // 角柄：两边都动，以右/上边为锚夹住。
+            min rawLeft (rawRight - MinNodeWidth),
+            max rawRight (rawLeft + MinNodeWidth)
+    let top, bottom =
+        if movesTop && not movesBottom then
+            min rawTop (start.y + start.height - MinNodeHeight),
+            start.y + start.height
+        elif movesBottom && not movesTop then
+            start.y,
+            max rawBottom (start.y + MinNodeHeight)
+        else
+            min rawTop (rawBottom - MinNodeHeight),
+            max rawBottom (rawTop + MinNodeHeight)
+    { x = left
+      y = top
+      width = right - left
+      height = bottom - top }
 
 /// 给定被拖集合的目标包围盒 `moved`（跟随鼠标的自由位置）与其它（未拖）节点，
 /// 计算对齐参考线以及吸附位移。参考线出现即表示图形已实时贴到对齐位置（所见即所得）。
@@ -382,8 +475,9 @@ let private sampleDiagram () : Diagram =
 
     let e a b =
         { id = a + "->" + b
-          source = { nodeId = a }
-          target = { nodeId = b }
+          source = { nodeId = a; port = Right }
+          target = { nodeId = b; port = Left }
+          label = ""
           style = EdgeStyle.Default }
 
     Diagram.Empty
@@ -410,7 +504,9 @@ let init () : Model * Cmd<Msg> =
       showGuides = true
       gridSize = 24.0
       guides = []
-      contextMenu = None },
+      contextMenu = None
+      editing = None
+      hoveredNodeId = None },
     Cmd.none
 
 /// 把当前 diagram 推入历史栈（执行一次「可撤销操作」前调用）。
@@ -431,15 +527,36 @@ let private newId () =
 
 let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     match msg with
-    | HandleMouseDown (id, side, sx, sy) ->
+    | PortMouseDown (id, port, sx, sy) ->
         if model.spaceDown then
             // 空格按住时让出给画布平移。
             model, Cmd.none
         else
-            // 从连接柄按下：立即进入连线态（不需要阈值），并阻止冒泡触发节点拖拽。
+            // 从连接端口按下：立即进入连线态（不需要阈值），并阻止冒泡触发节点拖拽。
             let world = screenToWorld model.viewport (Vec2.create sx sy)
             { model with
-                drag = Connecting(id, side, world, None)
+                drag = Connecting(id, port, world, None)
+                animating = false
+                contextMenu = None },
+            Cmd.none
+
+    | NodeHover idOpt ->
+        // 仅在值变化时更新，避免重复渲染。
+        if model.hoveredNodeId = idOpt then
+            model, Cmd.none
+        else
+            { model with hoveredNodeId = idOpt }, Cmd.none
+
+    | ResizeMouseDown (id, handle, _sx, _sy) ->
+        if model.spaceDown then
+            // 空格按住时让出给画布平移。
+            model, Cmd.none
+        else
+            // 从调整柄按下：立即进入调整大小态（无需阈值），选中该节点；
+            // 渲染层已 stopPropagation，不会触发节点拖拽。
+            { model with
+                drag = ResizingNode(id, handle, model.diagram)
+                selection = { nodeIds = Set.singleton id; edgeIds = Set.empty }
                 animating = false
                 contextMenu = None },
             Cmd.none
@@ -642,12 +759,27 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                         { state with lockX = newLockX; lockY = newLockY } },
             Cmd.none
 
-        | Connecting (sourceId, side, _, _) ->
+        | Connecting (sourceId, sourcePort, _, _) ->
             let world = screenToWorld model.viewport cur
             // 命中除源节点外的任意节点作为目标。
             let targetId = nodeAtPoint model.diagram (Some sourceId) world
-            { model with drag = Connecting(sourceId, side, world, targetId) },
+            { model with drag = Connecting(sourceId, sourcePort, world, targetId) },
             Cmd.none
+
+        | ResizingNode (nodeId, handle, diagramBefore) ->
+            // 每帧从起始状态出发计算绝对包围盒，不在上一帧结果上叠加。
+            let start = diagramBefore.nodes.[nodeId].Bounds
+            let world = screenToWorld model.viewport cur
+            let b =
+                resizedBounds
+                    model.snapToGrid model.gridSize start handle world
+            let d =
+                Diagram.resizeNode
+                    nodeId
+                    (Vec2.create b.x b.y)
+                    (Vec2.create b.width b.height)
+                    diagramBefore
+            { model with diagram = d }, Cmd.none
 
     | AutoPan delta ->
         // 视口按屏幕增量平移（offset 增加时，世界内容在屏幕上反向移动）。
@@ -713,21 +845,44 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             else
                 { cleared with drag = Idle }, Cmd.none
 
+        | ResizingNode (_, _, diagramBefore) ->
+            // 调整大小结束：尺寸有变化才入撤销栈。
+            if diagramBefore <> cleared.diagram then
+                { cleared with
+                    drag = Idle
+                    history =
+                        { past =
+                              diagramBefore
+                              :: cleared.history.past
+                              |> List.truncate History.Limit
+                          future = [] } },
+                Cmd.none
+            else
+                { cleared with drag = Idle }, Cmd.none
+
         | Panning (_, didMove) ->
             // 平移结束；didMove 仅用于区分右键点击，这里统一复位。
             { cleared with drag = Idle }, Cmd.none
 
-        | Connecting (sourceId, _, _, targetId) ->
+        | Connecting (sourceId, sourcePort, current, targetId) ->
             match targetId with
             | None ->
                 // 未落在节点上：取消连线。
                 { cleared with drag = Idle }, Cmd.none
             | Some targetId ->
-                // 若同源→目标的边已存在，则直接选中它，不重复创建。
+                // 目标端口取目标节点上离释放点最近的端口。
+                let targetPort =
+                    nearestPort cleared.diagram.nodes.[targetId] current
+                // 若同源端口→目标端口的边已存在，则直接选中它，不重复创建。
                 let existing =
                     cleared.diagram.edges
                     |> Map.tryPick (fun _ e ->
-                        if e.source.nodeId = sourceId && e.target.nodeId = targetId then
+                        if
+                            e.source.nodeId = sourceId
+                            && e.source.port = sourcePort
+                            && e.target.nodeId = targetId
+                            && e.target.port = targetPort
+                        then
                             Some e
                         else None)
                 match existing with
@@ -741,8 +896,9 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 | None ->
                     let edge =
                         { id = newId ()
-                          source = { nodeId = sourceId }
-                          target = { nodeId = targetId }
+                          source = { nodeId = sourceId; port = sourcePort }
+                          target = { nodeId = targetId; port = targetPort }
+                          label = ""
                           style = EdgeStyle.Default }
                     { cleared with
                         drag = Idle
@@ -937,8 +1093,12 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 |> List.map (fun e ->
                     { e with
                         id = newId ()
-                        source = { nodeId = Map.find e.source.nodeId idMap }
-                        target = { nodeId = Map.find e.target.nodeId idMap } })
+                        source =
+                            { nodeId = Map.find e.source.nodeId idMap
+                              port = e.source.port }
+                        target =
+                            { nodeId = Map.find e.target.nodeId idMap
+                              port = e.target.port } })
             let d =
                 (model.diagram, newNodes) ||> List.fold (fun diag n -> Diagram.addNode n diag)
                 |> fun diag -> (diag, newEdges) ||> List.fold (fun diag e -> Diagram.addEdge e diag)
@@ -1003,6 +1163,20 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             update Paste model
         elif key = "Delete" || key = "Backspace" then
             update DeleteSelected model
+        elif key = "F2" then
+            // 选中单个节点或单条边时，进入其文本内联编辑。
+            if
+                Set.count model.selection.nodeIds = 1
+                && Set.isEmpty model.selection.edgeIds
+            then
+                update (StartEdit(Some(Seq.head model.selection.nodeIds), None)) model
+            elif
+                Set.count model.selection.edgeIds = 1
+                && Set.isEmpty model.selection.nodeIds
+            then
+                update (StartEdit(None, Some(Seq.head model.selection.edgeIds))) model
+            else
+                model, Cmd.none
         elif key = "Escape" then
             { model with
                 selection = SelectionState.Empty
@@ -1025,6 +1199,53 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             { model with spaceDown = false }, Cmd.none
         else
             model, Cmd.none
+
+    // 进入内联文本编辑：双击命中节点优先于边；选中目标并退出其它临时状态。
+    | StartEdit (nodeId, edgeId) ->
+        let target =
+            match nodeId with
+            | Some id -> Some(EditingNode id)
+            | None ->
+                match edgeId with
+                | Some id -> Some(EditingEdge id)
+                | None -> None
+        match target with
+        | None -> model, Cmd.none
+        | Some t ->
+            let selection =
+                match t with
+                | EditingNode id ->
+                    { nodeIds = Set.singleton id; edgeIds = Set.empty }
+                | EditingEdge id ->
+                    { nodeIds = Set.empty; edgeIds = Set.singleton id }
+            { model with
+                editing = Some t
+                selection = selection
+                drag = Idle
+                guides = []
+                contextMenu = None },
+            Cmd.none
+
+    // 提交文本：仅当内容变化才修改并入撤销栈。
+    | CommitEdit text ->
+        match model.editing with
+        | None -> model, Cmd.none
+        | Some target ->
+            let value = text.Trim()
+            let newDiagram =
+                match target with
+                | EditingNode id -> Diagram.setNodeTitle id value model.diagram
+                | EditingEdge id -> Diagram.setEdgeLabel id value model.diagram
+            let committed =
+                if newDiagram <> model.diagram then
+                    { model with diagram = newDiagram; history = commit model }
+                else
+                    model
+            { committed with editing = None }, Cmd.none
+
+    // Escape：放弃编辑，不修改图表。
+    | CancelEdit ->
+        { model with editing = None }, Cmd.none
 
 // 渲染层 ----------------------------------------------------------------
 
@@ -1069,6 +1290,18 @@ let private cancelRaf (id: float) : unit = jsNative
 [<Emit("(() => { const t = $0.target; const e = t && t.closest && t.closest('[data-node-id]'); return e ? e.getAttribute('data-node-id') : null; })()")>]
 let private closestNodeId (ev: Browser.Types.Event) : string = jsNative
 
+/// 同上，查找带 data-edge-id 的元素（双击边时使用）。
+[<Emit("(() => { const t = $0.target; const e = t && t.closest && t.closest('[data-edge-id]'); return e ? e.getAttribute('data-edge-id') : null; })()")>]
+let private closestEdgeId (ev: Browser.Types.Event) : string = jsNative
+
+/// 让输入框聚焦（Fable 绑定的类型不保证 focus 可见，用 Emit 直调）。
+[<Emit("$0.focus()")>]
+let private elFocus (el: Browser.Types.HTMLElement) : unit = jsNative
+
+/// 让输入框全选文本（进入编辑时便于整体替换）。
+[<Emit("$0.select()")>]
+let private elSelect (el: Browser.Types.HTMLInputElement) : unit = jsNative
+
 /// 画布组件：承载 SVG、指针事件，并通过 ResizeObserver 上报真实尺寸。
 [<Feliz.ReactComponent>]
 let Canvas (model: Model) (dispatch: Msg -> unit) =
@@ -1087,10 +1320,21 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
             match svgRef.current with
             | None -> fun () -> ()
             | Some el ->
+                // 上次上报的尺寸，用于去重：ResizeObserver 在 observe 后还会
+                // 用相同尺寸异步回调一次（尺寸真正变化时才应再次上报）。
+                let mutable lastW = 0.0
+                let mutable lastH = 0.0
                 let measure () =
                     let r = el.getBoundingClientRect ()
-                    dispatchRef.current (CanvasResized(r.width, r.height))
+                    if r.width <> lastW || r.height <> lastH then
+                        lastW <- r.width
+                        lastH <- r.height
+                        dispatchRef.current (CanvasResized(r.width, r.height))
+                // 挂载、拿到真实尺寸后适应一次（加载默认视图，带平滑过渡）。
+                // 注意：只在挂载时派发一次，不能放进 measure()——否则后续
+                // ResizeObserver 因窗口缩放回调时会反复打断用户的缩放/平移。
                 measure ()
+                dispatchRef.current FitToView
                 let report _ = measure ()
                 let ro = newResizeObserver report
                 roObserve ro el
@@ -1230,6 +1474,20 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
             let nodeId =
                 if isNull hit then None else Some hit
             dispatch (OpenContextMenu(ev.clientX, ev.clientY, nodeId)))
+        // 双击节点/边进入内联文本编辑。节点在上层，命中节点优先；
+        // 否则查边（边标签 pointer-events:none，双击直接落到线段组）。
+        svg.custom (
+            "onDoubleClick",
+            fun (ev: Browser.Types.MouseEvent) ->
+            ev.preventDefault ()
+            let nHit = closestNodeId ev
+            let nodeId =
+                if isNull nHit then None else Some nHit
+            let eHit = closestEdgeId ev
+            let edgeId =
+                if isNull eHit then None else Some eHit
+            if nodeId.IsSome || edgeId.IsSome then
+                dispatch (StartEdit(nodeId, edgeId)))
 
         svg.children [
             // 定义：箭头；网格仅在开启时输出。
@@ -1261,8 +1519,11 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                     yield!
                         model.diagram.edges.Values
                         |> Seq.choose (fun e ->
+                            let hideLabel =
+                                model.editing = Some(EditingEdge e.id)
                             renderEdge
                                 (Set.contains e.id model.selection.edgeIds)
+                                hideLabel
                                 (fun id ev ->
                                     if ev.button = 0.0 && not model.spaceDown then
                                         ev.stopPropagation ()
@@ -1278,8 +1539,23 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                     yield!
                         model.diagram.nodes.Values
                         |> Seq.map (fun n ->
+                            let hideTitle =
+                                model.editing = Some(EditingNode n.id)
+                            let selected =
+                                Set.contains n.id model.selection.nodeIds
+                            // 连接端口：悬停节点、选中节点，或连线拖拽中悬停的目标节点显示。
+                            let showPorts =
+                                model.hoveredNodeId = Some n.id
+                                || selected
+                                || (match model.drag with
+                                    | Connecting (_, _, _, Some tid) -> tid = n.id
+                                    | _ -> false)
                             renderNode
-                                (Set.contains n.id model.selection.nodeIds)
+                                selected
+                                hideTitle
+                                showPorts
+                                (fun id -> dispatch (NodeHover(Some id)))
+                                (fun id -> dispatch (NodeHover None))
                                 (fun id ev ->
                                     if ev.button = 0.0 && not model.spaceDown then
                                         ev.stopPropagation ()
@@ -1289,11 +1565,16 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                                             || ev.ctrlKey
                                             || ev.metaKey
                                         dispatch (NodeMouseDown(id, p.x, p.y, additive)))
-                                (fun id side ev ->
+                                (fun id port ev ->
                                     if ev.button = 0.0 && not model.spaceDown then
                                         ev.stopPropagation ()
                                         let p = localPoint ev
-                                        dispatch (HandleMouseDown(id, side, p.x, p.y)))
+                                        dispatch (PortMouseDown(id, port, p.x, p.y)))
+                                (fun id handle ev ->
+                                    if ev.button = 0.0 && not model.spaceDown then
+                                        ev.stopPropagation ()
+                                        let p = localPoint ev
+                                        dispatch (ResizeMouseDown(id, handle, p.x, p.y)))
                                 n)
 
                     // 对齐辅助线（世界坐标；non-scaling-stroke 保持屏幕恒定宽度）。
@@ -1324,24 +1605,23 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
 
                     // 连线进行中：橡皮筋临时线 + 目标节点高亮。
                     match model.drag with
-                    | Connecting (sourceId, side, current, targetId) ->
+                    | Connecting (sourceId, sourcePort, current, targetId) ->
                         match Map.tryFind sourceId model.diagram.nodes with
                         | Some source ->
-                            let anchor = handlePosition source side
-                            // 命中目标时，终点贴到目标对应侧中点；否则跟随鼠标。
-                            let endPoint =
+                            let anchor = portPosition source sourcePort
+                            // 命中目标时，终点贴到离光标最近的目标端口；否则跟随鼠标。
+                            let endPoint, targetPort =
                                 match targetId with
                                 | Some tid ->
                                     model.diagram.nodes.TryFind tid
                                     |> Option.map (fun t ->
-                                        match side with
-                                        | Output -> handlePosition t Input
-                                        | Input -> handlePosition t Output)
-                                    |> Option.defaultValue current
-                                | None -> current
+                                        let tp = nearestPort t current
+                                        portPosition t tp, tp)
+                                    |> Option.defaultValue (current, sourcePort)
+                                | None -> current, sourcePort
                             let valid = targetId.IsSome
                             Svg.path [
-                                svg.d (curvePath anchor endPoint)
+                                svg.d (curvePath anchor endPoint sourcePort targetPort)
                                 svg.fill "none"
                                 svg.stroke (if valid then "#2563eb" else "#9ca3af")
                                 svg.strokeWidth 2
@@ -1368,6 +1648,29 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                                 | None -> ()
                             | None -> ()
                         | None -> ()
+
+                    // 调整尺寸中：在节点上方实时显示「宽 × 高」。
+                    | ResizingNode (nodeId, _, _) ->
+                        match Map.tryFind nodeId model.diagram.nodes with
+                        | Some n ->
+                            let label =
+                                sprintf "%d × %d"
+                                    (int (round n.size.x))
+                                    (int (round n.size.y))
+                            Svg.text [
+                                svg.x (n.position.x + n.size.x / 2.0)
+                                svg.y (n.position.y - 10.0)
+                                svg.fill "#2563eb"
+                                svg.fontSize 12
+                                svg.custom ("textAnchor", "middle")
+                                svg.custom ("paintOrder", "stroke")
+                                svg.custom ("stroke", "#ffffff")
+                                svg.custom ("strokeWidth", 3)
+                                svg.custom ("vectorEffect", "non-scaling-stroke")
+                                svg.custom ("pointerEvents", "none")
+                                svg.text label
+                            ]
+                        | None -> ()
                     | _ -> ()
                 ]
             ]
@@ -1391,6 +1694,77 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                     svg.custom ("pointerEvents", "none")
                 ]
             | _ -> ()
+        ]
+    ]
+
+/// 世界坐标 → 屏幕坐标（输入框覆盖层定位用）。
+let private worldToScreen (vp: Viewport) (world: Vec2) : Vec2 =
+    { x = world.x * vp.zoom + vp.offset.x
+      y = world.y * vp.zoom + vp.offset.y }
+
+/// 内联文本编辑输入框：覆盖在被编辑目标上的 HTML input（屏幕空间）。
+/// Enter / 失焦提交，Escape 取消；挂载时自动聚焦并全选。
+[<Feliz.ReactComponent>]
+let TextEditor (initial: string) (screenPos: Vec2) (onCommit: string -> unit) (onCancel: unit -> unit) =
+    let text, setText = React.useState initial
+    let inputRef = React.useRef<Browser.Types.HTMLInputElement option> (None)
+    // Escape 已触发取消时，阻止随后 blur 误提交。
+    let doneRef = React.useRef false
+    React.useEffect (
+        (fun () ->
+            match inputRef.current with
+            | Some el ->
+                elFocus el
+                elSelect el
+            | None -> ()
+            // 编辑器卸载时若未通过按钮结束（如失焦前组件被移除），按提交处理。
+            fun () ->
+                if not doneRef.current then onCommit text),
+        [||]
+    )
+    let commit () =
+        if not doneRef.current then
+            doneRef.current <- true
+            onCommit text
+    let cancel () =
+        if not doneRef.current then
+            doneRef.current <- true
+            onCancel ()
+    Html.input [
+        prop.custom ("ref", inputRef)
+        prop.type' "text"
+        prop.value text
+        prop.onChange setText
+        prop.onBlur (fun _ -> commit ())
+        prop.onKeyDown (fun ev ->
+            match ev.key with
+            | "Enter" ->
+                ev.preventDefault ()
+                commit ()
+            | "Escape" ->
+                ev.preventDefault ()
+                cancel ()
+            | _ ->
+                // 阻止冒泡到画布容器，避免空格/方向键等全局快捷键干扰输入。
+                ev.stopPropagation ())
+        prop.style [
+            style.position.absolute
+            style.left (length.px screenPos.x)
+            style.top (length.px screenPos.y)
+            style.custom ("transform", "translate(-50%, -50%)")
+            style.zIndex 40
+            style.padding (4, 8)
+            style.fontSize 14
+            style.textAlign.center
+            style.border (1, borderStyle.solid, "#2563eb")
+            style.borderRadius 4
+            style.custom ("outline", "none")
+            style.boxShadow (0, 2, 8, color.black)
+            style.backgroundColor "#ffffff"
+            // 宽度随文本增长，最小 90px。
+            style.width (length.ch (max 8 (text.Length + 2)))
+            style.minWidth (length.px 90)
+            style.maxWidth (length.px 320)
         ]
     ]
 
@@ -1507,14 +1881,52 @@ let view (model: Model) (dispatch: Msg -> unit) =
                         prop.style [ style.marginLeft 10; style.color "#6b7280" ]
                         prop.text
                             (sprintf
-                                "缩放: %.0f%% | 拖拽框选 · Shift加选 · 空格+左键/中键平移 · Ctrl+A 全选 · Ctrl+Z/Y 撤销重做"
+                                "缩放: %.0f%% | 选中节点拖方块调整大小 · 双击/F2 编辑文本 · 拖拽框选 · Shift加选 · 空格+左键/中键平移 · Ctrl+Z/Y 撤销重做"
                                 (vp.zoom * 100.0))
                     ]
                 ]
             ]
 
-            // 画布
-            Canvas model dispatch
+            // 画布 + 内联编辑覆盖层（共用一个相对定位容器，保证坐标对齐）。
+            Html.div [
+                prop.style [
+                    style.flexGrow 1
+                    style.flexShrink 1
+                    style.flexBasis 0
+                    style.position.relative
+                    style.minHeight 0
+                    // 作为 flex 容器，内部 svg 的 flex:1 1 auto 才能撑满高度。
+                    style.display.flex
+                ]
+                prop.children [
+                    Canvas model dispatch
+
+                    // 内联文本编辑：按视口变换把目标锚点换算到屏幕坐标，
+                    // 用 HTML input 覆盖（屏幕固定字号，不随缩放拉伸）。
+                    yield!
+                        model.editing
+                        |> Option.map (fun target ->
+                            let initial, worldPos =
+                                match target with
+                                | EditingNode id ->
+                                    let n = model.diagram.nodes.[id]
+                                    n.title, Rect.center n.Bounds
+                                | EditingEdge id ->
+                                    let e = model.diagram.edges.[id]
+                                    let anchor =
+                                        edgeLabelAnchor
+                                            model.diagram.nodes.[e.source.nodeId]
+                                            model.diagram.nodes.[e.target.nodeId]
+                                            e
+                                    e.label, anchor
+                            TextEditor
+                                initial
+                                (worldToScreen vp worldPos)
+                                (fun text -> dispatch (CommitEdit text))
+                                (fun () -> dispatch CancelEdit))
+                        |> Option.toList
+                ]
+            ]
 
             // 右键上下文菜单（屏幕覆盖层）。
             match model.contextMenu with
@@ -1576,7 +1988,31 @@ let view (model: Model) (dispatch: Msg -> unit) =
                             // 阻止点击菜单项时冒泡到背景导致立即关闭。
                             prop.onMouseDown (fun ev -> ev.stopPropagation ())
                             prop.onContextMenu (fun ev -> ev.stopPropagation ())
+                            // 恰好选中一个节点或一条边时可编辑其文本。
+                            let canEditText =
+                                (Set.count model.selection.nodeIds = 1
+                                 && Set.isEmpty model.selection.edgeIds)
+                                || (Set.count model.selection.edgeIds = 1
+                                    && Set.isEmpty model.selection.nodeIds)
                             prop.children [
+                                item "编辑文本" canEditText (
+                                    let n =
+                                        model.selection.nodeIds
+                                        |> Set.toList
+                                        |> List.tryHead
+                                    let e =
+                                        model.selection.edgeIds
+                                        |> Set.toList
+                                        |> List.tryHead
+                                    StartEdit(n, e)
+                                )
+                                Html.div [
+                                    prop.style [
+                                        style.height 1
+                                        style.backgroundColor "#e5e7eb"
+                                        style.margin (4, 0)
+                                    ]
+                                ]
                                 item "复制" hasSelection Copy
                                 item "剪切" hasSelection Cut
                                 item "粘贴" hasClipboard Paste

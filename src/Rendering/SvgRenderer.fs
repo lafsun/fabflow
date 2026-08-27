@@ -25,6 +25,9 @@ module private Shapes =
         let strokeWidth =
             if selected then n.style.strokeWidth + 1.0 else n.style.strokeWidth
 
+        // 选中指示：蓝色加粗虚线边框。
+        let dashArray = "none"
+            // if selected then "8 1" else "none"
         match n.shape with
         | Rectangle ->
             Svg.rect [
@@ -35,6 +38,7 @@ module private Shapes =
                 svg.fill n.style.fill
                 svg.stroke stroke
                 svg.strokeWidth strokeWidth
+                svg.custom ("strokeDasharray", dashArray)
             ]
         | RoundedRectangle r ->
             Svg.rect [
@@ -47,6 +51,7 @@ module private Shapes =
                 svg.fill n.style.fill
                 svg.stroke stroke
                 svg.strokeWidth strokeWidth
+                svg.custom ("strokeDasharray", dashArray)
             ]
         | Ellipse ->
             let c = Rect.center n.Bounds
@@ -58,6 +63,7 @@ module private Shapes =
                 svg.fill n.style.fill
                 svg.stroke stroke
                 svg.strokeWidth strokeWidth
+                svg.custom ("strokeDasharray", dashArray)
             ]
         | Diamond ->
             Svg.polygon [
@@ -65,6 +71,7 @@ module private Shapes =
                 svg.fill n.style.fill
                 svg.stroke stroke
                 svg.strokeWidth strokeWidth
+                svg.custom ("strokeDasharray", dashArray)
             ]
 
     /// 居中文本。
@@ -81,28 +88,65 @@ module private Shapes =
             svg.text n.title
         ]
 
-/// 连接柄所在的一侧：Input = 左侧（终点），Output = 右侧（起点）。
-type HandleSide =
-    | Input
-    | Output
+/// 节点调整大小柄：仅 4 个角（上/下/左/右边缘中点保留给连线端口）。
+type ResizeHandle =
+    | TopLeft
+    | TopRight
+    | BottomRight
+    | BottomLeft
 
-/// 节点某一侧连接柄的世界坐标（左/右边缘中点）。
-let handlePosition (n: Node) (side: HandleSide) : Vec2 =
-    let cy = (Rect.center n.Bounds).y
-    match side with
-    | Output -> { x = n.position.x + n.size.x; y = cy }
-    | Input -> { x = n.position.x; y = cy }
+/// 调整柄在节点包围盒上的锚点（世界坐标）。
+let resizeHandlePosition (n: Node) (h: ResizeHandle) : Vec2 =
+    let left = n.position.x
+    let right = n.position.x + n.size.x
+    let top = n.position.y
+    let bottom = n.position.y + n.size.y
+    match h with
+    | TopLeft -> { x = left; y = top }
+    | TopRight -> { x = right; y = top }
+    | BottomRight -> { x = right; y = bottom }
+    | BottomLeft -> { x = left; y = bottom }
 
-/// 两点之间的三次贝塞尔路径（水平切线），供边与拖拽中的临时连线共用。
-let curvePath (s: Vec2) (t: Vec2) =
-    let dx = abs (t.x - s.x)
-    let offset = max 40.0 (dx * 0.5)
+/// 调整柄对应的鼠标光标（CSS）。
+let resizeHandleCursor (h: ResizeHandle) : string =
+    match h with
+    | TopLeft | BottomRight -> "nwse-resize"
+    | TopRight | BottomLeft -> "nesw-resize"
+
+/// 节点某一端口的世界坐标（边缘中点）。
+let portPosition (n: Node) (port: PortSide) : Vec2 =
+    PortSide.positionOn n.Bounds port
+
+/// 两次贝塞尔之间沿各自端口外方向的控制点偏移量。
+let private controlOffset (s: Vec2) (t: Vec2) (sp: PortSide) (tp: PortSide) =
+    let dist =
+        Vec2.create (abs (t.x - s.x)) (abs (t.y - s.y))
+    // 沿出/入方向各取距离，保证垂直连线时切线竖直；取分量最大值避免过短。
+    let d = max 40.0 (max dist.x dist.y * 0.5)
+    // 两个控制点都沿各自端口的外方向（远离节点），曲线从外部接近目标：
+    // 终点切线 t - c2 指向节点内，markerEnd 箭头自然朝向目标节点。
+    let c1 = s + PortSide.outward sp * d
+    let c2 = t + PortSide.outward tp * d
+    c1, c2
+
+/// 两点之间带端口切线的三次贝塞尔路径，供边与拖拽中的临时连线共用。
+let curvePath (s: Vec2) (t: Vec2) (sp: PortSide) (tp: PortSide) =
+    let c1, c2 = controlOffset s t sp tp
     sprintf "M %f,%f C %f,%f %f,%f %f,%f"
-        s.x s.y (s.x + offset) s.y (t.x - offset) t.y t.x t.y
+        s.x s.y c1.x c1.y c2.x c2.y t.x t.y
 
-/// 边的三次贝塞尔路径：从源节点右侧中点 → 目标节点左侧中点。
-let edgePath (source: Node) (target: Node) =
-    curvePath (handlePosition source Output) (handlePosition target Input)
+/// 边的三次贝塞尔路径：按源/目标端点记录的端口出入。
+let edgePath (source: Node) (target: Node) (e: Edge) =
+    let s = portPosition source e.source.port
+    let t = portPosition target e.target.port
+    curvePath s t e.source.port e.target.port
+
+/// 边标签锚点：与 curvePath 相同的三次贝塞尔参数，取 t=0.5 的曲线中点。
+let edgeLabelAnchor (source: Node) (target: Node) (e: Edge) : Vec2 =
+    let s = portPosition source e.source.port
+    let t = portPosition target e.target.port
+    let c1, c2 = controlOffset s t e.source.port e.target.port
+    (s + c1 * 3.0 + c2 * 3.0 + t) * 0.125
 
 /// 箭头标记定义（普通 + 选中两套）。
 let arrowDefs () =
@@ -143,15 +187,16 @@ let arrowDefs () =
         ]
     ]
 
-/// 渲染单条边。
+/// 渲染单条边。hideLabel 为 true 时不画标签（内联编辑中由输入框接管）。
 let renderEdge
     (selected: bool)
+    (hideLabel: bool)
     (onMouseDown: EdgeId -> Browser.Types.MouseEvent -> unit)
     (nodes: Map<NodeId, Node>)
     (e: Edge) =
     match nodes.TryFind e.source.nodeId, nodes.TryFind e.target.nodeId with
     | Some s, Some t ->
-        let d = edgePath s t
+        let d = edgePath s t e
         let stroke =
             if selected then "#2563eb" else e.style.stroke
         let marker =
@@ -180,31 +225,80 @@ let renderEdge
                     svg.custom ("markerEnd", marker)
                     svg.custom ("pointerEvents", "none")
                 ]
+                // 标签：曲线中点居中，白色描边 halo 保证在线段上可读；
+                // 不拦截指针事件，双击落到线段上。
+                if not hideLabel && e.label.Trim().Length > 0 then
+                    let anchor = edgeLabelAnchor s t e
+                    Svg.text [
+                        svg.x anchor.x
+                        svg.y anchor.y
+                        svg.fill (if selected then "#2563eb" else "#374151")
+                        svg.fontSize 12
+                        svg.custom ("textAnchor", "middle")
+                        svg.custom ("dominantBaseline", "central")
+                        svg.custom ("paintOrder", "stroke")
+                        svg.custom ("stroke", "#ffffff")
+                        svg.custom ("strokeWidth", 3)
+                        svg.custom ("vectorEffect", "non-scaling-stroke")
+                        svg.custom ("pointerEvents", "none")
+                        svg.text e.label
+                    ]
             ]
         ]
         |> Some
     | _ -> None
 
-/// 渲染单个节点（含文本与连接柄）。nodeMouseDown 由上层注入交互。
+/// 渲染单个节点（含文本、连接柄与调整大小柄）。事件由上层注入交互。
+/// hideLabel 为 true 时不画标题（内联编辑中由输入框接管）。
+/// showPorts：悬停（或连线拖拽悬停目标）时显示四个连接端口。
+/// showResize：选中时显示四个角的调整大小柄。
 let renderNode
     (selected: bool)
+    (hideLabel: bool)
+    (showPorts: bool)
+    (onMouseEnter: NodeId -> unit)
+    (onMouseLeave: NodeId -> unit)
     (onMouseDown: NodeId -> Browser.Types.MouseEvent -> unit)
-    (onHandleMouseDown: NodeId -> HandleSide -> Browser.Types.MouseEvent -> unit)
+    (onPortMouseDown: NodeId -> PortSide -> Browser.Types.MouseEvent -> unit)
+    (onResizeMouseDown: NodeId -> ResizeHandle -> Browser.Types.MouseEvent -> unit)
     (n: Node)
     =
-    // 连接柄：左右各一个小圆点，带透明扩大命中区；从柄上拖拽即建立连线。
-    let renderHandle side =
-        let p = handlePosition n side
+    // 连接端口：4 个边缘中点小圆点，带透明扩大命中区；从柄上拖拽即建立连线。
+    let renderPort port =
+        let p = portPosition n port
         Svg.g [
             svg.custom ("cursor", "crosshair")
-            svg.onMouseDown (fun ev -> onHandleMouseDown n.id side ev)
+            svg.onMouseDown (fun ev -> onPortMouseDown n.id port ev)
             svg.children [
                 Svg.circle [
-                    svg.cx p.x; svg.cy p.y; svg.r 8.0
+                    svg.cx p.x; svg.cy p.y; svg.r 9.0
                     svg.fill "transparent"
                 ]
                 Svg.circle [
-                    svg.cx p.x; svg.cy p.y; svg.r 4.0
+                    svg.cx p.x; svg.cy p.y; svg.r 4.5
+                    svg.fill "#ffffff"
+                    svg.stroke "#2563eb"
+                    svg.strokeWidth 1.5
+                    svg.custom ("vectorEffect", "non-scaling-stroke")
+                    svg.custom ("pointerEvents", "none")
+                ]
+            ]
+        ]
+    // 调整大小柄：仅选中时显示；白色小方块带蓝色描边，透明扩大命中区。
+    let renderResize h =
+        let p = resizeHandlePosition n h
+        Svg.g [
+            svg.custom ("cursor", resizeHandleCursor h)
+            svg.onMouseDown (fun ev -> onResizeMouseDown n.id h ev)
+            svg.children [
+                Svg.rect [
+                    svg.x (p.x - 8.0); svg.y (p.y - 8.0)
+                    svg.width 16.0; svg.height 16.0
+                    svg.fill "transparent"
+                ]
+                Svg.rect [
+                    svg.x (p.x - 4.0); svg.y (p.y - 4.0)
+                    svg.width 8.0; svg.height 8.0
                     svg.fill "#ffffff"
                     svg.stroke "#2563eb"
                     svg.strokeWidth 1.5
@@ -217,12 +311,20 @@ let renderNode
         svg.key n.id
         svg.custom ("data-node-id", n.id)
         svg.custom ("cursor", "move")
+        svg.onMouseEnter (fun _ -> onMouseEnter n.id)
+        svg.onMouseLeave (fun _ -> onMouseLeave n.id)
         svg.onMouseDown (fun ev -> onMouseDown n.id ev)
         svg.children [
             Shapes.renderShape n selected
-            Shapes.renderLabel n
-            renderHandle Output
-            renderHandle Input
+            if not hideLabel then Shapes.renderLabel n
+            // 连接端口：悬停时显示（选中节点也保留，便于连续连线）。
+            if showPorts then
+                yield! PortSide.all |> List.map renderPort
+            // 调整柄置于最上层；仅选中节点显示。
+            if selected then
+                yield!
+                    [ TopLeft; TopRight; BottomRight; BottomLeft ]
+                    |> List.map renderResize
         ]
     ]
 

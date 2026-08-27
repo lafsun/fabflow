@@ -59,3 +59,31 @@ module Rect =
                offset =
                    { x = viewWidth / 2.0 - cx * zoom
                      y = viewHeight / 2.0 - cy * zoom } |}
+
+/// 节点上的连接端口方位：左/右/上/下边缘中点。
+type PortSide =
+    | Left
+    | Right
+    | Top
+    | Bottom
+
+module PortSide =
+    /// 全部四个端口。
+    let all = [ Left; Right; Top; Bottom ]
+
+    /// 端口在节点包围盒上的世界坐标（边缘中点）。
+    let positionOn (bounds: Rect) (port: PortSide) : Vec2 =
+        let c = Rect.center bounds
+        match port with
+        | Left -> { x = bounds.x; y = c.y }
+        | Right -> { x = bounds.x + bounds.width; y = c.y }
+        | Top -> { x = c.x; y = bounds.y }
+        | Bottom -> { x = c.x; y = bounds.y + bounds.height }
+
+    /// 端口朝节点外侧的方向向量（单位向量）。
+    let outward (port: PortSide) : Vec2 =
+        match port with
+        | Left -> Vec2.create -1.0 0.0
+        | Right -> Vec2.create 1.0 0.0
+        | Top -> Vec2.create 0.0 -1.0
+        | Bottom -> Vec2.create 0.0 1.0
