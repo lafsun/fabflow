@@ -60,30 +60,49 @@ module Rect =
                    { x = viewWidth / 2.0 - cx * zoom
                      y = viewHeight / 2.0 - cy * zoom } |}
 
-/// 节点上的连接端口方位：左/右/上/下边缘中点。
+/// 节点上的连接端口方位：四条边中点 + 四个角。
 type PortSide =
     | Left
     | Right
     | Top
     | Bottom
+    | TopLeft
+    | TopRight
+    | BottomLeft
+    | BottomRight
 
 module PortSide =
-    /// 全部四个端口。
-    let all = [ Left; Right; Top; Bottom ]
+    /// 全部八个端口（四条边中点 + 四个角）。
+    let all =
+        [ Left; Right; Top; Bottom
+          TopLeft; TopRight; BottomLeft; BottomRight ]
 
-    /// 端口在节点包围盒上的世界坐标（边缘中点）。
+    /// 端口在节点包围盒上的世界坐标（边中点或角点）。
     let positionOn (bounds: Rect) (port: PortSide) : Vec2 =
         let c = Rect.center bounds
+        let l = bounds.x
+        let r = bounds.x + bounds.width
+        let t = bounds.y
+        let b = bounds.y + bounds.height
         match port with
-        | Left -> { x = bounds.x; y = c.y }
-        | Right -> { x = bounds.x + bounds.width; y = c.y }
-        | Top -> { x = c.x; y = bounds.y }
-        | Bottom -> { x = c.x; y = bounds.y + bounds.height }
+        | Left -> { x = l; y = c.y }
+        | Right -> { x = r; y = c.y }
+        | Top -> { x = c.x; y = t }
+        | Bottom -> { x = c.x; y = b }
+        | TopLeft -> { x = l; y = t }
+        | TopRight -> { x = r; y = t }
+        | BottomLeft -> { x = l; y = b }
+        | BottomRight -> { x = r; y = b }
 
-    /// 端口朝节点外侧的方向向量（单位向量）。
+    /// 端口朝节点外侧的方向向量（单位向量）。角端口为对角方向。
     let outward (port: PortSide) : Vec2 =
+        let d = sqrt 0.5 // 1/√2，使对角向量为单位长度。
         match port with
         | Left -> Vec2.create -1.0 0.0
         | Right -> Vec2.create 1.0 0.0
         | Top -> Vec2.create 0.0 -1.0
         | Bottom -> Vec2.create 0.0 1.0
+        | TopLeft -> Vec2.create -d -d
+        | TopRight -> Vec2.create d -d
+        | BottomLeft -> Vec2.create -d d
+        | BottomRight -> Vec2.create d d

@@ -4,7 +4,73 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>FabDraw</title>
+    <script>
+      // 挂载前设置主题，避免主题闪烁（FOUC）。
+      (function () {
+        try {
+          var t = localStorage.getItem('fabdraw-theme') || 'light';
+          document.documentElement.setAttribute('data-theme', t);
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      })();
+    </script>
     <style>
+      /* ============ 主题变量 ============ */
+      :root,
+      [data-theme='light'] {
+        --bg: #ffffff;
+        --bar-bg: #f9fafb;
+        --panel-bg: #ffffff;
+        --border: #e5e7eb;
+        --text: #111827;
+        --text-muted: #6b7280;
+        --btn-bg: #ffffff;
+        --btn-hover: #f3f4f6;
+        --accent: #2563eb;
+        --accent-bg: #2563eb;
+        --accent-text: #ffffff;
+        --canvas-bg: #ffffff;
+        --grid-dot: #d1d5db;
+        --menu-shadow: rgba(0, 0, 0, 0.15);
+        --radius: 6px;
+      }
+      [data-theme='dark'] {
+        --bg: #1f2937;
+        --bar-bg: #111827;
+        --panel-bg: #1f2937;
+        --border: #374151;
+        --text: #f9fafb;
+        --text-muted: #9ca3af;
+        --btn-bg: #1f2937;
+        --btn-hover: #374151;
+        --accent: #60a5fa;
+        --accent-bg: #3b82f6;
+        --accent-text: #ffffff;
+        --canvas-bg: #0f172a;
+        --grid-dot: #334155;
+        --menu-shadow: rgba(0, 0, 0, 0.5);
+        --radius: 6px;
+      }
+      /* Metro UI：纯色、直角、扁平、高对比 */
+      [data-theme='metro'] {
+        --bg: #ffffff;
+        --bar-bg: #000000;
+        --panel-bg: #000000;
+        --border: #000000;
+        --text: #ffffff;
+        --text-muted: #666666;
+        --btn-bg: #000000;
+        --btn-hover: #283646;
+        --accent: #283646;
+        --accent-bg: #283646;
+        --accent-text: #ffffff;
+        --canvas-bg: #1d1d1d;
+        --grid-dot: #bcbcbc;
+        --menu-shadow: rgba(0, 0, 0, 0.35);
+        --radius: 0px; /* 直角 */
+      }
+
       html,
       body,
       #root {
@@ -14,25 +80,323 @@
         width: 100%;
         overflow: hidden;
       }
+      body {
+        background: var(--bg);
+        color: var(--text);
+      }
+
+      /* ============ 基础控件 ============ */
+      button,
+      select {
+        font-family: inherit;
+        font-size: 13px;
+        color: var(--text);
+      }
       button {
         padding: 6px 12px;
-        border: 1px solid #d1d5db;
-        border-radius: 6px;
-        background: #ffffff;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--btn-bg);
         cursor: pointer;
-        font-size: 13px;
       }
       button:hover:not(:disabled) {
-        background: #f3f4f6;
+        background: var(--btn-hover);
       }
       button:disabled {
         opacity: 0.5;
         cursor: not-allowed;
       }
+      select {
+        padding: 6px 6px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--btn-bg);
+        cursor: pointer;
+      }
+
+      /* ============ 布局条 ============ */
+      .fabdraw-menubar {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 8px;
+        background: var(--bar-bg);
+        border-bottom: 1px solid var(--border);
+        color: var(--text);
+        font-size: 13px;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      [data-theme='metro'] .fabdraw-menubar {
+        color: #ffffff;
+        /* border-bottom: 2px solid #000000; */
+      }
+      .fabdraw-menubar .app-title {
+        font-weight: 700;
+        margin-right: 8px;
+      }
+      .fabdraw-menubar .spacer {
+        flex: 1 1 auto;
+      }
+      .fabdraw-status {
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+      [data-theme='metro'] .fabdraw-status {
+        color: #eaf4ff;
+      }
+      /* 菜单栏按钮（扁平、无边框） */
+      .fabdraw-menu-btn {
+        padding: 4px 10px;
+        border: none;
+        background: transparent;
+        color: inherit;
+        border-radius: var(--radius);
+      }
+      .fabdraw-menu-btn:hover:not(:disabled) {
+        background: var(--btn-hover);
+        color: var(--text);
+      }
+      [data-theme='metro'] .fabdraw-menu-btn:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.2);
+        color: #ffffff;
+      }
+
+      .fabdraw-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bar-bg);
+      }
+      .fabdraw-toolbar .group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .fabdraw-toolbar .sep {
+        width: 1px;
+        align-self: stretch;
+        background: var(--border);
+        margin: 0 2px;
+      }
+      /* 工具栏按钮 */
+      .fabdraw-tool-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .fabdraw-tool-btn svg {
+        width: 16px;
+        height: 16px;
+        flex: none;
+        display: block;
+      }
+      /* 纯图标按钮：正方形点击区，文字含义由 title 提示 */
+      .fabdraw-icon-btn {
+        width: 30px;
+        height: 30px;
+        padding: 0;
+      }
+
+      /* 下拉/弹出菜单与弹层 */
+      .fabdraw-overlay {
+        position: fixed;
+        left: 0;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 50;
+      }
+      .fabdraw-popup {
+        position: fixed;
+        min-width: 160px;
+        background: var(--panel-bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: 0 4px 12px var(--menu-shadow);
+        padding: 4px 0;
+        z-index: 51;
+      }
+      .fabdraw-popup button {
+        display: block;
+        width: 100%;
+        padding: 6px 14px;
+        text-align: left;
+        border: none;
+        border-radius: 0;
+        background: transparent;
+        color: var(--text);
+      }
+      .fabdraw-popup button:hover:not(:disabled) {
+        background: var(--btn-hover);
+      }
+      .fabdraw-popup button:disabled {
+        color: var(--text-muted);
+      }
+      .fabdraw-popup .check {
+        float: right;
+        margin-left: 16px;
+      }
+      .fabdraw-popup .divider {
+        height: 1px;
+        background: var(--border);
+        margin: 4px 0;
+      }
+
+      /* 形状选择面板（添加节点） */
+      .fabdraw-shape-grid {
+        display: grid;
+        grid-template-columns: repeat(2, auto);
+        gap: 6px;
+        padding: 8px;
+      }
+      .fabdraw-popup .fabdraw-shape-card {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 56px;
+        height: 48px;
+        padding: 0;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--panel-bg);
+        color: var(--text);
+        cursor: pointer;
+      }
+      .fabdraw-popup .fabdraw-shape-card:hover {
+        background: var(--btn-hover);
+        border-color: var(--accent);
+      }
+
+      /* 右侧样式面板 */
+      .fabdraw-style-panel {
+        flex: 0 0 200px;
+        width: 200px;
+        border-left: 1px solid var(--border);
+        background: var(--bar-bg);
+        color: var(--text);
+        padding: 10px 12px;
+        overflow-y: auto;
+      }
+      .fabdraw-style-panel h3 {
+        margin: 0 0 10px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .fabdraw-style-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .fabdraw-style-row label {
+        flex: 0 0 40px;
+        font-size: 12px;
+        color: var(--text);
+      }
+      .fabdraw-style-row input[type="color"] {
+        width: 32px;
+        height: 24px;
+        padding: 0;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: none;
+        cursor: pointer;
+      }
+      .fabdraw-style-row input[type="color"]::-webkit-color-swatch-wrapper {
+        padding: 2px;
+      }
+      .fabdraw-style-row input[type="color"]::-webkit-color-swatch {
+        border: none;
+        border-radius: calc(var(--radius) - 1px);
+      }
+      .fabdraw-style-row input[type="color"]::-moz-color-swatch {
+        border: none;
+        border-radius: calc(var(--radius) - 1px);
+      }
+      .fabdraw-style-row input[type="color"]:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      .fabdraw-style-row input[type="range"] {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .fabdraw-style-row input[type="range"]:disabled {
+        opacity: 0.4;
+      }
+      .fabdraw-style-num {
+        flex: 0 0 20px;
+        font-size: 12px;
+        text-align: right;
+        color: var(--text-muted);
+      }
+      .fabdraw-style-disabled {
+        opacity: 0.5;
+      }
+      .fabdraw-style-hint {
+        margin: 8px 0 0;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      /* 快捷键帮助面板 */
+      .fabdraw-modal {
+        position: fixed;
+        z-index: 60;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        background: var(--panel-bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: 0 10px 30px var(--menu-shadow);
+        padding: 16px 20px;
+        min-width: 360px;
+        max-width: 80vw;
+        max-height: 80vh;
+        overflow: auto;
+      }
+      .fabdraw-modal h3 {
+        margin: 0 0 10px 0;
+        font-size: 15px;
+      }
+      .fabdraw-modal table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 13px;
+      }
+      .fabdraw-modal td {
+        padding: 4px 10px 4px 0;
+        vertical-align: top;
+      }
+      .fabdraw-modal td.keys {
+        white-space: nowrap;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .fabdraw-modal .modal-actions {
+        margin-top: 14px;
+        text-align: right;
+      }
+      kbd {
+        font-family: inherit;
+        background: var(--btn-hover);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 0 5px;
+        font-size: 12px;
+      }
+
+      /* ============ 画布 ============ */
       .fabdraw-canvas {
         flex: 1 1 auto;
         width: 100%;
-        background: #ffffff;
+        background: var(--canvas-bg);
         cursor: default;
         display: block;
         /* 拖拽节点/框选时禁止选中文本 */
@@ -44,9 +408,17 @@
         transition: transform 180ms ease-out;
       }
       /* 空格按住时：抓手光标提示可平移 */
-      .fabdraw-canvas-panning { cursor: grab; }
+      .fabdraw-canvas-panning {
+        cursor: grab;
+      }
       /* 正在平移 / 拖拽节点时：抓取中 */
-      .fabdraw-canvas-dragging { cursor: grabbing !important; }
+      .fabdraw-canvas-dragging {
+        cursor: grabbing !important;
+      }
+      /* 网格点颜色随主题（CSS 规则可使用 var()，优先级高于 SVG presentation 属性）。 */
+      .fabdraw-grid-dot {
+        fill: var(--grid-dot);
+      }
     </style>
   </head>
   <body>

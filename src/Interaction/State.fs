@@ -17,6 +17,39 @@ type Viewport =
     static member Default =
         { zoom = 1.0; offset = Vec2.create 60.0 60.0 }
 
+/// UI 主题（对应 <html data-theme="...">）。
+type Theme =
+    | Light
+    | Dark
+    | Metro
+
+    static member fromString (s: string) =
+        match s with
+        | "dark" -> Dark
+        | "metro" -> Metro
+        | _ -> Light
+
+    member this.id =
+        match this with
+        | Light -> "light"
+        | Dark -> "dark"
+        | Metro -> "metro"
+
+    member this.label =
+        match this with
+        | Light -> "浅色"
+        | Dark -> "深色"
+        | Metro -> "Metro"
+
+    static member all = [ Light; Dark; Metro ]
+
+/// 顶部菜单栏当前展开的下拉菜单。
+type OpenMenu =
+    | MenuView
+    | MenuTheme
+    | MenuHelp
+    | MenuShapes
+
 /// 多节点拖拽会话数据。
 type DragNodesState =
     { primaryId: NodeId
@@ -55,6 +88,12 @@ type DragSession =
     | Connecting of
         sourceId: NodeId *
         sourcePort: PortSide *
+        current: Vec2 *
+        targetId: NodeId option
+    /// 拖动已有边的端点改接：边 id、被拖的是哪一端、当前鼠标世界坐标、悬停目标节点。
+    | Reconnecting of
+        edgeId: EdgeId *
+        endRole: EdgeEnd *
         current: Vec2 *
         targetId: NodeId option
 
@@ -127,7 +166,17 @@ type Model =
       /// 当前内联编辑的文本目标；None 表示未编辑。
       editing: EditTarget option
       /// 鼠标悬停的节点 id；用于只在悬停节点上显示连接端口。
-      hoveredNodeId: NodeId option }
+      hoveredNodeId: NodeId option
+      /// 当前 UI 主题。
+      theme: Theme
+      /// 菜单栏当前展开的下拉；None 表示收起。
+      openMenu: OpenMenu option
+      /// 展开下拉的锚点屏幕坐标（触发按钮位置），用于定位弹层。
+      menuAnchor: Vec2
+      /// 是否显示快捷键帮助面板。
+      showShortcuts: bool
+      /// 是否显示右侧样式面板。
+      showStylePanel: bool }
 
 type Msg =
     | NodeMouseDown of NodeId * screenX: float * screenY: float * additive: bool
@@ -139,6 +188,8 @@ type Msg =
     | ResizeMouseDown of NodeId * ResizeHandle * screenX: float * screenY: float
     /// 点击边（线段）：选中该边；additive 为 Shift/Ctrl 时切换选择。
     | EdgeMouseDown of EdgeId * additive: bool
+    /// 在选中边的端点手柄上按下：开始拖动该端点改接到其它锚点。
+    | EdgeEndMouseDown of EdgeId * EdgeEnd * screenX: float * screenY: float
     | BackgroundMouseDown of screenX: float * screenY: float * additive: bool
     /// 中键按下，开始平移画布。
     | StartPanning of screenX: float * screenY: float
@@ -153,11 +204,32 @@ type Msg =
     | ZoomIn
     | ZoomOut
     | ZoomToActual
+    /// 缩放到指定比例（zoom select 选择）。
+    | SetZoom of zoom: float
     | ResetView
     | FitToView
+    /// 切换 UI 主题。
+    | SetTheme of Theme
+    /// 菜单栏 / 工具栏：展开某个下拉（携带锚点屏幕坐标；再次点击同一菜单收起）。
+    | ToggleMenu of OpenMenu * Vec2
+    /// 关闭菜单栏下拉（不影响快捷键面板等 modal）。
+    | CloseMenu
+    /// 关闭所有展开的菜单 / 弹层（点击遮罩、Esc）。
+    | CloseOverlays
+    /// 打开/关闭快捷键帮助面板。
+    | ToggleShortcuts
+    /// 显示/隐藏右侧样式面板。
+    | ToggleStylePanel
+    /// 开始一次样式编辑（控件聚焦/按下时）：把编辑前快照压入历史栈一次。
+    | BeginStyleEdit
+    /// 实时更新所有选中节点的样式（连续拖动时不重复记历史）。
+    | UpdateSelectedStyle of (NodeStyle -> NodeStyle)
+    /// 实时更新所有选中边的样式（连续拖动时不重复记历史）。
+    | UpdateSelectedEdgeStyle of (EdgeStyle -> EdgeStyle)
     /// 画布容器尺寸变化（ResizeObserver）。
     | CanvasResized of width: float * height: float
-    | AddSampleNode
+    /// 添加一个指定形状的节点（形状选择面板）。
+    | AddNode of NodeShape
     | ClearSelection
     | DeleteSelected
     // 编辑操作
@@ -241,7 +313,7 @@ let private nodeAtPoint (diagram: Diagram) (except: NodeId option) (p: Vec2) : N
 let private nearestPort (n: Node) (p: Vec2) : PortSide =
     PortSide.all
     |> List.minBy (fun port ->
-        let q = PortSide.positionOn n.Bounds port
+        let q = portPosition n port
         (q.x - p.x) ** 2.0 + (q.y - p.y) ** 2.0)
 
 /// 以光标为锚点进行缩放：保持光标处的世界点在屏幕上不动。
@@ -274,13 +346,13 @@ let private resizedBounds
         if snap then snapValue grid v else v
     // 各柄决定哪些边可移动。
     let movesLeft =
-        handle = TopLeft || handle = BottomLeft
+        handle = TopLeft || handle = BottomLeft || handle = Left
     let movesRight =
-        handle = TopRight || handle = BottomRight
+        handle = TopRight || handle = BottomRight || handle = Right
     let movesTop =
-        handle = TopLeft || handle = TopRight
+        handle = TopLeft || handle = TopRight || handle = Top
     let movesBottom =
-        handle = BottomLeft || handle = BottomRight
+        handle = BottomLeft || handle = BottomRight || handle = Bottom
     // 先吸附「会移动的边」（中点柄仅移动一个方向）。
     let rawLeft =
         if movesLeft then snapV p.x else start.x
@@ -475,8 +547,8 @@ let private sampleDiagram () : Diagram =
 
     let e a b =
         { id = a + "->" + b
-          source = { nodeId = a; port = Right }
-          target = { nodeId = b; port = Left }
+          source = { nodeId = a; port = PortSide.Right }
+          target = { nodeId = b; port = PortSide.Left }
           label = ""
           style = EdgeStyle.Default }
 
@@ -489,6 +561,27 @@ let private sampleDiagram () : Diagram =
     |> Diagram.addEdge (e "process" "decision")
     |> Diagram.addEdge (e "decision" "end")
 
+[<Emit("localStorage.getItem($0)")>]
+let private storageGet (key: string) : string = jsNative
+
+[<Emit("try { localStorage.setItem($0, $1); } catch (e) {}")>]
+let private storageSet (key: string) (value: string) : unit = jsNative
+
+[<Emit("try { localStorage.setItem($0, $1 ? '1' : '0'); } catch (e) {}")>]
+let private storageSetBool (key: string) (value: bool) : unit = jsNative
+
+/// 读取持久化的布尔开关；未存储（null/空）时回退到默认值。
+let private initialBool (key: string) (defaultVal: bool) : bool =
+    let v = storageGet key
+    if isNull v || v.Length = 0 then defaultVal else v = "1"
+
+[<Emit("document.documentElement.setAttribute('data-theme', $0)")>]
+let private applyTheme (themeId: string) : unit = jsNative
+
+/// 读取上次保存的主题（index.html 引导脚本已据此设置 data-theme，这里保持一致）。
+let private initialTheme () : Theme =
+    Theme.fromString (storageGet "fabdraw-theme")
+
 let init () : Model * Cmd<Msg> =
     { diagram = sampleDiagram ()
       viewport = Viewport.Default
@@ -499,14 +592,19 @@ let init () : Model * Cmd<Msg> =
       canvasSize = Vec2.zero
       animating = false
       spaceDown = false
-      showGrid = true
-      snapToGrid = false
-      showGuides = true
+      showGrid = initialBool "fabdraw-show-grid" true
+      snapToGrid = initialBool "fabdraw-snap-grid" false
+      showGuides = initialBool "fabdraw-show-guides" true
       gridSize = 24.0
       guides = []
       contextMenu = None
       editing = None
-      hoveredNodeId = None },
+      hoveredNodeId = None
+      theme = initialTheme ()
+      openMenu = None
+      menuAnchor = Vec2.zero
+      showShortcuts = false
+      showStylePanel = initialBool "fabdraw-show-stylepanel" true },
     Cmd.none
 
 /// 把当前 diagram 推入历史栈（执行一次「可撤销操作」前调用）。
@@ -536,6 +634,18 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             let world = screenToWorld model.viewport (Vec2.create sx sy)
             { model with
                 drag = Connecting(id, port, world, None)
+                animating = false
+                contextMenu = None },
+            Cmd.none
+
+    | EdgeEndMouseDown (edgeId, endRole, sx, sy) ->
+        if model.spaceDown then
+            model, Cmd.none
+        else
+            // 在边端点手柄按下：进入改接态；阻止冒泡由渲染层处理。
+            let world = screenToWorld model.viewport (Vec2.create sx sy)
+            { model with
+                drag = Reconnecting(edgeId, endRole, world, None)
                 animating = false
                 contextMenu = None },
             Cmd.none
@@ -761,9 +871,17 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
 
         | Connecting (sourceId, sourcePort, _, _) ->
             let world = screenToWorld model.viewport cur
-            // 命中除源节点外的任意节点作为目标。
-            let targetId = nodeAtPoint model.diagram (Some sourceId) world
+            // 允许落到任意节点（含源节点自身，用于自环）；同端口退化边在提交时拦截。
+            let targetId = nodeAtPoint model.diagram None world
             { model with drag = Connecting(sourceId, sourcePort, world, targetId) },
+            Cmd.none
+
+        | Reconnecting (edgeId, endRole, _, _) ->
+            let world = screenToWorld model.viewport cur
+            // 允许落到任意节点（含本端与另一端节点），支持自环与同节点换锚点；
+            // 同节点同端口的退化边在提交时拦截。
+            let targetId = nodeAtPoint model.diagram None world
+            { model with drag = Reconnecting(edgeId, endRole, world, targetId) },
             Cmd.none
 
         | ResizingNode (nodeId, handle, diagramBefore) ->
@@ -873,41 +991,81 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 // 目标端口取目标节点上离释放点最近的端口。
                 let targetPort =
                     nearestPort cleared.diagram.nodes.[targetId] current
-                // 若同源端口→目标端口的边已存在，则直接选中它，不重复创建。
-                let existing =
+                // 允许自环（源、目标同节点），但不能是同一个锚点（零长度退化边）。
+                if sourceId = targetId && sourcePort = targetPort then
+                    { cleared with drag = Idle }, Cmd.none
+                else
+                    // 若同源端口→目标端口的边已存在，则直接选中它，不重复创建。
+                    let existing =
+                        cleared.diagram.edges
+                        |> Map.tryPick (fun _ e ->
+                            if
+                                e.source.nodeId = sourceId
+                                && e.source.port = sourcePort
+                                && e.target.nodeId = targetId
+                                && e.target.port = targetPort
+                            then
+                                Some e
+                            else None)
+                    match existing with
+                    | Some e ->
+                        { cleared with
+                            drag = Idle
+                            selection =
+                                { nodeIds = Set.empty
+                                  edgeIds = Set.singleton e.id } },
+                        Cmd.none
+                    | None ->
+                        let edge =
+                            { id = newId ()
+                              source = { nodeId = sourceId; port = sourcePort }
+                              target = { nodeId = targetId; port = targetPort }
+                              label = ""
+                              style = EdgeStyle.Default }
+                        { cleared with
+                            drag = Idle
+                            diagram = Diagram.addEdge edge cleared.diagram
+                            history = commit cleared
+                            selection =
+                                { nodeIds = Set.empty
+                                  edgeIds = Set.singleton edge.id } },
+                        Cmd.none
+
+        | Reconnecting (edgeId, endRole, current, targetId) ->
+            match targetId, cleared.diagram.edges.TryFind edgeId with
+            | Some tid, Some edge ->
+                // 吸附到目标节点上离释放点最近的锚点。
+                let newPort = nearestPort cleared.diagram.nodes.[tid] current
+                // 计算改接后的端点，并保证方向合法：被拖的是源端则 source 指向新节点。
+                let newSource, newTarget =
+                    match endRole with
+                    | EdgeSource ->
+                        { edge.source with nodeId = tid; port = newPort }, edge.target
+                    | EdgeTarget ->
+                        edge.source, { edge.target with nodeId = tid; port = newPort }
+                // 若改接后与另一条已有边完全重复，则不做改动。
+                let duplicate =
                     cleared.diagram.edges
-                    |> Map.tryPick (fun _ e ->
-                        if
-                            e.source.nodeId = sourceId
-                            && e.source.port = sourcePort
-                            && e.target.nodeId = targetId
-                            && e.target.port = targetPort
-                        then
-                            Some e
-                        else None)
-                match existing with
-                | Some e ->
+                    |> Map.exists (fun _ other ->
+                        other.id <> edgeId
+                        && other.source = newSource
+                        && other.target = newTarget)
+                // 自环允许（源、目标同节点），但不能是同一锚点（零长度退化边）。
+                let degenerate =
+                    newSource.nodeId = newTarget.nodeId
+                    && newSource.port = newTarget.port
+                if degenerate || duplicate || newSource = edge.source && newTarget = edge.target then
+                    { cleared with drag = Idle }, Cmd.none
+                else
+                    let updated = { edge with source = newSource; target = newTarget }
                     { cleared with
                         drag = Idle
-                        selection =
-                            { nodeIds = Set.empty
-                              edgeIds = Set.singleton e.id } },
+                        diagram = Diagram.addEdge updated cleared.diagram
+                        history = commit cleared },
                     Cmd.none
-                | None ->
-                    let edge =
-                        { id = newId ()
-                          source = { nodeId = sourceId; port = sourcePort }
-                          target = { nodeId = targetId; port = targetPort }
-                          label = ""
-                          style = EdgeStyle.Default }
-                    { cleared with
-                        drag = Idle
-                        diagram = Diagram.addEdge edge cleared.diagram
-                        history = commit cleared
-                        selection =
-                            { nodeIds = Set.empty
-                              edgeIds = Set.singleton edge.id } },
-                    Cmd.none
+            | _ ->
+                // 未落在有效节点上：取消改接，边保持原样。
+                { cleared with drag = Idle }, Cmd.none
 
         | _ -> { cleared with drag = Idle }, Cmd.none
 
@@ -942,6 +1100,90 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let vp = zoomAt model.viewport center (1.0 / model.viewport.zoom)
         { model with viewport = vp; animating = true }, Cmd.none
 
+    | SetZoom zoom ->
+        // 缩放到指定比例，以画布中心为锚点；目标比例钳制在允许范围内。
+        let target = clamp 0.2 3.0 zoom
+        let center = model.canvasSize * 0.5
+        // zoomAt 内部对 zoom 再次钳制，结果与 target 一致；offset 按目标比例精确计算。
+        let vp = zoomAt model.viewport center (target / model.viewport.zoom)
+        { model with viewport = vp; animating = true }, Cmd.none
+
+    | SetTheme theme ->
+        applyTheme theme.id
+        storageSet "fabdraw-theme" theme.id
+        { model with theme = theme; openMenu = None }, Cmd.none
+
+    | ToggleMenu (menu, anchor) ->
+        // 再次点击已展开的菜单则收起，否则切换为该菜单并记录锚点。
+        let next =
+            match model.openMenu with
+            | Some m when m = menu -> None
+            | _ -> Some menu
+        { model with
+            openMenu = next
+            menuAnchor = anchor
+            contextMenu = None },
+        Cmd.none
+
+    | CloseMenu ->
+        // 仅收起菜单栏下拉；菜单项若本身是打开 modal 的动作（如快捷键面板），
+        // 不能再用 CloseOverlays，否则会把刚打开的 modal 一并关掉。
+        { model with openMenu = None }, Cmd.none
+
+    | CloseOverlays ->
+        { model with openMenu = None; showShortcuts = false; contextMenu = None },
+        Cmd.none
+
+    | ToggleShortcuts ->
+        { model with
+            showShortcuts = not model.showShortcuts
+            openMenu = None },
+        Cmd.none
+
+    | ToggleStylePanel ->
+        let v = not model.showStylePanel
+        storageSetBool "fabdraw-show-stylepanel" v
+        { model with showStylePanel = v }, Cmd.none
+
+    | BeginStyleEdit ->
+        // 样式手势开始：压入编辑前快照一次（后续连续 onChange 不再记历史）。
+        if Set.isEmpty model.selection.nodeIds && Set.isEmpty model.selection.edgeIds then
+            model, Cmd.none
+        else
+            { model with history = commit model }, Cmd.none
+
+    | UpdateSelectedStyle f ->
+        if Set.isEmpty model.selection.nodeIds then
+            model, Cmd.none
+        else
+            // 对所有选中节点应用样式变换；不提交历史（撤销以 BeginStyleEdit 的快照为界）。
+            let nodes =
+                model.selection.nodeIds
+                |> Set.fold
+                    (fun (ns: Map<NodeId, Node>) id ->
+                        match Map.tryFind id ns with
+                        | Some n -> Map.add id { n with style = f n.style } ns
+                        | None -> ns)
+                    model.diagram.nodes
+            { model with diagram = { model.diagram with nodes = nodes } },
+            Cmd.none
+
+    | UpdateSelectedEdgeStyle f ->
+        if Set.isEmpty model.selection.edgeIds then
+            model, Cmd.none
+        else
+            // 对所有选中边应用样式变换（边只有描边色/粗细，无填充）。
+            let edges =
+                model.selection.edgeIds
+                |> Set.fold
+                    (fun (es: Map<EdgeId, Edge>) id ->
+                        match Map.tryFind id es with
+                        | Some e -> Map.add id { e with style = f e.style } es
+                        | None -> es)
+                    model.diagram.edges
+            { model with diagram = { model.diagram with edges = edges } },
+            Cmd.none
+
     | ResetView ->
         { model with viewport = Viewport.Default; animating = true }, Cmd.none
 
@@ -964,15 +1206,18 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | CanvasResized (w, h) ->
         { model with canvasSize = Vec2.create w h }, Cmd.none
 
-    | AddSampleNode ->
+    | AddNode shape ->
+        // 新节点放在当前视口中心附近（屏幕坐标 → 世界坐标），避免放在固定位置。
+        let center =
+            Vec2.create (model.canvasSize.x / 2.0) (model.canvasSize.y / 2.0)
         let node =
             { id = newId ()
               position =
                   screenToWorld
                       model.viewport
-                      (Vec2.create 300.0 200.0)
+                      (center + Vec2.create -75.0 -30.0)
               size = Vec2.create 150.0 60.0
-              shape = RoundedRectangle 8.0
+              shape = shape
               title = "新节点"
               style = NodeStyle.Default }
         { model with
@@ -1131,13 +1376,19 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         Cmd.none
 
     | ToggleGrid ->
-        { model with showGrid = not model.showGrid }, Cmd.none
+        let v = not model.showGrid
+        storageSetBool "fabdraw-show-grid" v
+        { model with showGrid = v }, Cmd.none
 
     | ToggleSnap ->
-        { model with snapToGrid = not model.snapToGrid }, Cmd.none
+        let v = not model.snapToGrid
+        storageSetBool "fabdraw-snap-grid" v
+        { model with snapToGrid = v }, Cmd.none
 
     | ToggleGuides ->
-        { model with showGuides = not model.showGuides; guides = [] },
+        let v = not model.showGuides
+        storageSetBool "fabdraw-show-guides" v
+        { model with showGuides = v; guides = [] },
         Cmd.none
 
     | KeyDown (key, ctrl, _shift, targetTag) ->
@@ -1178,11 +1429,23 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             else
                 model, Cmd.none
         elif key = "Escape" then
-            { model with
-                selection = SelectionState.Empty
-                drag = Idle
-                contextMenu = None },
-            Cmd.none
+            // 优先关闭浮层；已有浮层时本帧仅关闭浮层，不清选择。
+            if
+                model.contextMenu.IsSome
+                || model.openMenu.IsSome
+                || model.showShortcuts
+            then
+                { model with
+                    contextMenu = None
+                    openMenu = None
+                    showShortcuts = false },
+                Cmd.none
+            else
+                { model with
+                    selection = SelectionState.Empty
+                    drag = Idle
+                    contextMenu = None },
+                Cmd.none
         elif key = "ArrowLeft" then
             update (NudgeSelection(-1.0, 0.0)) model
         elif key = "ArrowRight" then
@@ -1320,16 +1583,9 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
             match svgRef.current with
             | None -> fun () -> ()
             | Some el ->
-                // 上次上报的尺寸，用于去重：ResizeObserver 在 observe 后还会
-                // 用相同尺寸异步回调一次（尺寸真正变化时才应再次上报）。
-                let mutable lastW = 0.0
-                let mutable lastH = 0.0
                 let measure () =
                     let r = el.getBoundingClientRect ()
-                    if r.width <> lastW || r.height <> lastH then
-                        lastW <- r.width
-                        lastH <- r.height
-                        dispatchRef.current (CanvasResized(r.width, r.height))
+                    dispatchRef.current (CanvasResized(r.width, r.height))
                 // 挂载、拿到真实尺寸后适应一次（加载默认视图，带平滑过渡）。
                 // 注意：只在挂载时派发一次，不能放进 measure()——否则后续
                 // ResizeObserver 因窗口缩放回调时会反复打断用户的缩放/平移。
@@ -1439,7 +1695,7 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
             "className",
             let dragging =
                 match model.drag with
-                | DraggingNodes _ | Panning _ | Connecting _ -> true
+                | DraggingNodes _ | Panning _ | Connecting _ | Reconnecting _ -> true
                 | _ -> false
             [ "fabdraw-canvas"
               if model.spaceDown then "fabdraw-canvas-panning"
@@ -1549,6 +1805,7 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                                 || selected
                                 || (match model.drag with
                                     | Connecting (_, _, _, Some tid) -> tid = n.id
+                                    | Reconnecting (_, _, _, Some tid) -> tid = n.id
                                     | _ -> false)
                             renderNode
                                 selected
@@ -1576,6 +1833,27 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                                         let p = localPoint ev
                                         dispatch (ResizeMouseDown(id, handle, p.x, p.y)))
                                 n)
+
+                    // 选中边的端点拖拽手柄（改接）：置于节点层之上，避免被节点填充遮挡。
+                    // 正在改接的那条边不画手柄（改由橡皮筋预览接管）。
+                    yield!
+                        model.diagram.edges.Values
+                        |> Seq.choose (fun e ->
+                            if Set.contains e.id model.selection.edgeIds
+                               && not (match model.drag with
+                                       | Reconnecting (rid, _, _, _) -> rid = e.id
+                                       | _ -> false) then
+                                renderEdgeEndpoints
+                                    (fun id endRole ev ->
+                                        if ev.button = 0.0 && not model.spaceDown then
+                                            ev.stopPropagation ()
+                                            let p = localPoint ev
+                                            dispatch (EdgeEndMouseDown(id, endRole, p.x, p.y)))
+                                    model.diagram.nodes
+                                    e
+                            else
+                                None)
+                        |> Seq.collect id
 
                     // 对齐辅助线（世界坐标；non-scaling-stroke 保持屏幕恒定宽度）。
                     for g in model.guides do
@@ -1649,6 +1927,71 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                             | None -> ()
                         | None -> ()
 
+                    // 改接中：从固定端到拖动端的橡皮筋临时线 + 目标节点高亮。
+                    | Reconnecting (edgeId, endRole, current, targetId) ->
+                        match model.diagram.edges.TryFind edgeId with
+                        | Some edge ->
+                            let srcNode = model.diagram.nodes.TryFind edge.source.nodeId
+                            let tgtNode = model.diagram.nodes.TryFind edge.target.nodeId
+                            match srcNode, tgtNode with
+                            | Some fixedSrc, Some fixedTgt ->
+                                // 固定端（非拖动端）的锚点与端口；移动端跟随鼠标/吸附目标。
+                                let movingPoint, movingPort, fixedPoint, fixedPort =
+                                    match endRole with
+                                    | EdgeTarget ->
+                                        let mp, mport =
+                                            match targetId with
+                                            | Some tid ->
+                                                model.diagram.nodes.TryFind tid
+                                                |> Option.map (fun tn ->
+                                                    let tp = nearestPort tn current
+                                                    portPosition tn tp, tp)
+                                                |> Option.defaultValue (current, edge.source.port)
+                                            | None -> current, edge.source.port
+                                        mp, mport,
+                                        portPosition fixedSrc edge.source.port, edge.source.port
+                                    | EdgeSource ->
+                                        let mp, mport =
+                                            match targetId with
+                                            | Some tid ->
+                                                model.diagram.nodes.TryFind tid
+                                                |> Option.map (fun sn ->
+                                                    let sp = nearestPort sn current
+                                                    portPosition sn sp, sp)
+                                                |> Option.defaultValue (current, edge.target.port)
+                                            | None -> current, edge.target.port
+                                        mp, mport,
+                                        portPosition fixedTgt edge.target.port, edge.target.port
+                                let valid = targetId.IsSome
+                                Svg.path [
+                                    svg.d (curvePath fixedPoint movingPoint fixedPort movingPort)
+                                    svg.fill "none"
+                                    svg.stroke (if valid then "#2563eb" else "#9ca3af")
+                                    svg.strokeWidth 2
+                                    svg.custom ("vectorEffect", "non-scaling-stroke")
+                                    svg.custom ("strokeDasharray", "6 4")
+                                    svg.custom ("pointerEvents", "none")
+                                ]
+                                match targetId with
+                                | Some tid ->
+                                    match Map.tryFind tid model.diagram.nodes with
+                                    | Some n ->
+                                        Svg.rect [
+                                            svg.x n.position.x
+                                            svg.y n.position.y
+                                            svg.width n.size.x
+                                            svg.height n.size.y
+                                            svg.fill "none"
+                                            svg.stroke "#2563eb"
+                                            svg.strokeWidth 2
+                                            svg.custom ("vectorEffect", "non-scaling-stroke")
+                                            svg.custom ("pointerEvents", "none")
+                                        ]
+                                    | None -> ()
+                                | None -> ()
+                            | _ -> ()
+                        | None -> ()
+
                     // 调整尺寸中：在节点上方实时显示「宽 × 高」。
                     | ResizingNode (nodeId, _, _) ->
                         match Map.tryFind nodeId model.diagram.nodes with
@@ -1657,6 +2000,29 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                                 sprintf "%d × %d"
                                     (int (round n.size.x))
                                     (int (round n.size.y))
+                            Svg.text [
+                                svg.x (n.position.x + n.size.x / 2.0)
+                                svg.y (n.position.y - 10.0)
+                                svg.fill "#2563eb"
+                                svg.fontSize 12
+                                svg.custom ("textAnchor", "middle")
+                                svg.custom ("paintOrder", "stroke")
+                                svg.custom ("stroke", "#ffffff")
+                                svg.custom ("strokeWidth", 3)
+                                svg.custom ("vectorEffect", "non-scaling-stroke")
+                                svg.custom ("pointerEvents", "none")
+                                svg.text label
+                            ]
+                        | None -> ()
+
+                    // 拖动节点中：在主节点上方实时显示其坐标「x, y」。
+                    | DraggingNodes state ->
+                        match Map.tryFind state.primaryId model.diagram.nodes with
+                        | Some n ->
+                            let label =
+                                sprintf "%d, %d"
+                                    (int (round n.position.x))
+                                    (int (round n.position.y))
                             Svg.text [
                                 svg.x (n.position.x + n.size.x / 2.0)
                                 svg.y (n.position.y - 10.0)
@@ -1701,6 +2067,122 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
 let private worldToScreen (vp: Viewport) (world: Vec2) : Vec2 =
     { x = world.x * vp.zoom + vp.offset.x
       y = world.y * vp.zoom + vp.offset.y }
+
+/// 右侧样式面板：
+/// - 选中节点：填充 / 边框 / 文字颜色 + 描边粗细；
+/// - 选中边：边框颜色 + 描边粗细 + 标签文字色（边无填充，填充控件禁用）。
+/// 多选时以第一个选中目标为当前值，改动批量应用。
+/// 控件 onFocus/onMouseDown 先发 BeginStyleEdit（记一次历史快照），
+/// 连续 onChange 发 UpdateSelectedStyle / UpdateSelectedEdgeStyle（不重复记历史），
+/// 实现一次手势一步撤销。
+[<Feliz.ReactComponent>]
+let StylePanel (model: Model) (dispatch: Msg -> unit) =
+    // 选中目标：优先节点；若无节点选中则看边。
+    let firstNode =
+        model.selection.nodeIds
+        |> Set.toList
+        |> List.tryPick (fun id -> Map.tryFind id model.diagram.nodes)
+    let firstEdge =
+        model.selection.edgeIds
+        |> Set.toList
+        |> List.tryPick (fun id -> Map.tryFind id model.diagram.edges)
+
+    // 三种状态：节点 / 边 / 无选中。
+    let isNode = firstNode.IsSome
+    let isEdge = isNode = false && firstEdge.IsSome
+    let enabled = isNode || isEdge
+
+    // 当前描边色 / 粗细（节点与边共有）。
+    let strokeColor, strokeWidthVal =
+        match firstNode with
+        | Some n -> n.style.stroke, n.style.strokeWidth
+        | None ->
+            match firstEdge with
+            | Some e -> e.style.stroke, e.style.strokeWidth
+            | None -> NodeStyle.Default.stroke, NodeStyle.Default.strokeWidth
+    // 填充色仅节点有；文字色节点与边（标签）都有。
+    let fillColor =
+        match firstNode with
+        | Some n -> n.style.fill
+        | None -> NodeStyle.Default.fill
+    let textColor =
+        match firstNode with
+        | Some n -> n.style.textColor
+        | None ->
+            match firstEdge with
+            | Some e -> e.style.textColor
+            | None -> NodeStyle.Default.textColor
+
+    // 手势开始时提交一次快照（传入该控件是否可用）。
+    let beginEdit (on: bool) _ =
+        if on then dispatch BeginStyleEdit
+
+    // 一行：标签 + 颜色选择器。onMsg 携带该颜色值对应的样式消息；on=false 时禁用。
+    let colorRow (label: string) (value: string) (on: bool) (onMsg: string -> Msg) =
+        Html.div [
+            prop.className "fabdraw-style-row"
+            prop.children [
+                Html.label [ prop.text label ]
+                Html.input [
+                    prop.type' "color"
+                    prop.value value
+                    prop.disabled (not on)
+                    prop.onMouseDown (beginEdit on)
+                    prop.onFocus (beginEdit on)
+                    prop.onChange (fun (v: string) -> if on then dispatch (onMsg v))
+                ]
+            ]
+        ]
+
+    // 描边粗细行：range 1–8 + 数值。onMsg 携带粗细值对应的样式消息。
+    let widthRow (value: float) (on: bool) (onMsg: float -> Msg) =
+        Html.div [
+            prop.className "fabdraw-style-row"
+            prop.children [
+                Html.label [ prop.text "粗细" ]
+                Html.input [
+                    prop.type' "range"
+                    prop.min 1.0
+                    prop.max 8.0
+                    prop.step 1.0
+                    prop.value value
+                    prop.disabled (not on)
+                    prop.onMouseDown (beginEdit on)
+                    prop.onChange (fun (v: float) -> if on then dispatch (onMsg v))
+                ]
+                Html.span [
+                    prop.className "fabdraw-style-num"
+                    prop.text (string (int value))
+                ]
+            ]
+        ]
+
+    Html.aside [
+        prop.className "fabdraw-style-panel"
+        prop.children [
+            Html.h3 [ prop.text "样式" ]
+            Html.div [
+                prop.className (if enabled then "" else "fabdraw-style-disabled")
+                prop.children [
+                    // 填充仅节点有；边框 / 文字色节点与边（标签）共有。
+                    colorRow "填充" fillColor isNode
+                        (fun v -> UpdateSelectedStyle(fun s -> { s with fill = v }))
+                    colorRow "边框" strokeColor enabled
+                        (fun v ->
+                            if isNode then UpdateSelectedStyle(fun s -> { s with stroke = v })
+                            else UpdateSelectedEdgeStyle(fun s -> { s with stroke = v }))
+                    colorRow "文字" textColor enabled
+                        (fun v ->
+                            if isNode then UpdateSelectedStyle(fun s -> { s with textColor = v })
+                            else UpdateSelectedEdgeStyle(fun s -> { s with textColor = v }))
+                    widthRow strokeWidthVal enabled
+                        (fun v ->
+                            if isNode then UpdateSelectedStyle(fun s -> { s with strokeWidth = v })
+                            else UpdateSelectedEdgeStyle(fun s -> { s with strokeWidth = v }))
+                ]
+            ]
+        ]
+    ]
 
 /// 内联文本编辑输入框：覆盖在被编辑目标上的 HTML input（屏幕空间）。
 /// Enter / 失焦提交，Escape 取消；挂载时自动聚焦并全选。
@@ -1814,119 +2296,389 @@ let view (model: Model) (dispatch: Msg -> unit) =
             ))
         prop.onKeyUp (fun ev -> dispatch (KeyUp ev.key))
         prop.children [
-            // 顶部工具条
-            Html.div [
-                prop.style [
-                    style.padding 10
-                    style.display.flex
-                    style.gap 8
-                    style.borderBottom (1, borderStyle.solid, "#e5e7eb")
-                    style.backgroundColor "#f9fafb"
+            // ============ 菜单栏 ============
+            // 从点击事件取触发元素相对视口的左下角，作为弹层定位锚点。
+            let anchorOf (ev: Browser.Types.MouseEvent) =
+                let r = (ev.target :?> Browser.Types.Element).getBoundingClientRect ()
+                Vec2.create r.left (r.bottom + 2.0)
+            let menuBtn (menu: OpenMenu) (label: string) =
+                Html.button [
+                    prop.className "fabdraw-menu-btn"
+                    prop.text label
+                    // 菜单展开时遮罩覆盖全屏；按钮上的按下需阻止冒泡到遮罩，
+                    // 否则先触发 CloseOverlays 再触发点击，toggle 会失效。
+                    prop.onMouseDown (fun ev -> ev.stopPropagation ())
+                    prop.onClick (fun ev -> dispatch (ToggleMenu(menu, anchorOf ev)))
                 ]
+            // 下拉菜单项；点击后派发消息并关闭菜单。
+            let menuItem (label: string) (msg: Msg) (enabled: bool) =
+                Html.button [ prop.text label; prop.disabled (not enabled); prop.onClick (fun _ ->
+                                  if enabled then
+                                      dispatch msg
+                                      // 只收起菜单；msg 可能本身是打开 modal（快捷键面板），
+                                      // 用 CloseOverlays 会把刚打开的 modal 又关掉。
+                                      dispatch CloseMenu) ]
+            // 带勾选态的开关项（点击后保持菜单展开，便于连续切换）。
+            let toggleItem (label: string) (on: bool) (msg: Msg) =
+                Html.button [
+                    prop.onClick (fun _ -> dispatch msg)
+                    prop.children [
+                        Html.span [ prop.text label ]
+                        Html.span [ prop.className "check"; prop.text (if on then "✓" else "") ]
+                    ]
+                ]
+            let divider = Html.div [ prop.className "divider" ]
+            // 下拉弹层：透明遮罩捕获外部点击关闭，内部 popup 阻止冒泡。
+            let popupAt (x: float) (y: float) (items: ReactElement list) =
+                Html.div [
+                    prop.className "fabdraw-overlay"
+                    prop.onMouseDown (fun _ -> dispatch CloseOverlays)
+                    prop.onContextMenu (fun ev -> ev.preventDefault ())
+                    prop.children [
+                        Html.div [
+                            prop.className "fabdraw-popup"
+                            prop.style [ style.left (length.px x); style.top (length.px y) ]
+                            prop.onMouseDown (fun ev -> ev.stopPropagation ())
+                            prop.children items
+                        ]
+                    ]
+                ]
+            // 菜单下拉：定位在记录的锚点处。
+            let dropdown (items: ReactElement list) =
+                popupAt model.menuAnchor.x model.menuAnchor.y items
+
+            Html.div [
+                prop.className "fabdraw-menubar"
                 prop.children [
-                    Html.button [
-                        prop.text "+ 添加节点"
-                        prop.onClick (fun _ -> dispatch AddSampleNode)
-                    ]
-                    Html.button [
-                        prop.text "↶ 撤销"
-                        prop.disabled model.history.past.IsEmpty
-                        prop.onClick (fun _ -> dispatch Undo)
-                    ]
-                    Html.button [
-                        prop.text "↷ 重做"
-                        prop.disabled model.history.future.IsEmpty
-                        prop.onClick (fun _ -> dispatch Redo)
-                    ]
-                    Html.button [
-                        prop.text "适应"
-                        prop.onClick (fun _ -> dispatch FitToView)
-                    ]
-                    Html.button [
-                        prop.text "100%"
-                        prop.onClick (fun _ -> dispatch ZoomToActual)
-                    ]
-                    Html.button [
-                        prop.text "放大"
-                        prop.onClick (fun _ -> dispatch ZoomIn)
-                    ]
-                    Html.button [
-                        prop.text "缩小"
-                        prop.onClick (fun _ -> dispatch ZoomOut)
-                    ]
-                    Html.button [
-                        prop.text "重置视图"
-                        prop.onClick (fun _ -> dispatch ResetView)
-                    ]
-                    Html.button [
-                        prop.text "删除选中"
-                        prop.disabled
-                            (Set.isEmpty model.selection.nodeIds
-                             && Set.isEmpty model.selection.edgeIds)
-                        prop.onClick (fun _ -> dispatch DeleteSelected)
-                    ]
-                    Html.button [
-                        prop.text (if model.showGrid then "网格:开" else "网格:关")
-                        prop.onClick (fun _ -> dispatch ToggleGrid)
-                    ]
-                    Html.button [
-                        prop.text (if model.snapToGrid then "吸附:开" else "吸附:关")
-                        prop.onClick (fun _ -> dispatch ToggleSnap)
-                    ]
-                    Html.button [
-                        prop.text (if model.showGuides then "参考线:开" else "参考线:关")
-                        prop.onClick (fun _ -> dispatch ToggleGuides)
-                    ]
-                    Html.span [
-                        prop.style [ style.marginLeft 10; style.color "#6b7280" ]
-                        prop.text
-                            (sprintf
-                                "缩放: %.0f%% | 选中节点拖方块调整大小 · 双击/F2 编辑文本 · 拖拽框选 · Shift加选 · 空格+左键/中键平移 · Ctrl+Z/Y 撤销重做"
-                                (vp.zoom * 100.0))
-                    ]
+                    Html.span [ prop.className "app-title"; prop.text "FabDraw" ]
+                    menuBtn MenuView "视图"
+                    menuBtn MenuTheme "主题"
+                    menuBtn MenuHelp "帮助"
+                    // Html.span [ prop.className "spacer" ]
+                    // Html.span [
+                    //     prop.className "fabdraw-status"
+                    //     prop.text
+                    //         (sprintf
+                    //             "缩放 %.0f%% · 节点 %d"
+                    //             (vp.zoom * 100.0)
+                    //             model.diagram.nodes.Count)
+                    // ]
                 ]
             ]
 
-            // 画布 + 内联编辑覆盖层（共用一个相对定位容器，保证坐标对齐）。
+            // ============ 工具栏 ============
+            // 内联 SVG 图标（Feather/Lucide 风格、currentColor 描边，随主题变色）。
+            // 仅约 10 个语义图标，用内联 SVG 即可，无需引入字体图标库。
+            let stroke =
+                [ svg.fill "none"
+                  svg.stroke "currentColor"
+                  svg.strokeWidth 2.0
+                  svg.custom ("strokeLinecap", "round")
+                  svg.custom ("strokeLinejoin", "round") ]
+            let icon (paths: ReactElement list) =
+                Svg.svg (
+                    [ svg.width 16
+                      svg.height 16
+                      svg.custom ("viewBox", "0 0 24 24")
+                      svg.children paths
+                      // 图标与其文字基线对齐；不响应指针，避免影响按钮禁用态。
+                      svg.custom ("aria-hidden", "true") ]
+                )
+            let icPlus =
+                icon [ Svg.path (stroke @ [ svg.custom ("d", "M12 5v14M5 12h14") ]) ]
+            let icUndo =
+                icon [
+                    Svg.path (stroke @ [ svg.custom ("d", "M9 14L4 9l5-5") ])
+                    Svg.path (stroke @ [ svg.custom ("d", "M4 9h11a5 5 0 0 1 5 5v0a5 5 0 0 1-5 5H9") ])
+                ]
+            let icRedo =
+                icon [
+                    Svg.path (stroke @ [ svg.custom ("d", "M15 14l5-5-5-5") ])
+                    Svg.path (stroke @ [ svg.custom ("d", "M20 9H9a5 5 0 0 0-5 5v0a5 5 0 0 0 5 5h6") ])
+                ]
+            let icTrash =
+                icon [
+                    Svg.polyline (stroke @ [ svg.points [ (3., 6.); (21., 6.) ] ])
+                    Svg.path (stroke @ [ svg.custom ("d", "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2") ])
+                    Svg.path (stroke @ [ svg.custom ("d", "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6") ])
+                ]
+            let icFit =
+                icon [
+                    Svg.path (stroke @ [ svg.custom ("d", "M8 3H5a2 2 0 0 0-2 2v3") ])
+                    Svg.path (stroke @ [ svg.custom ("d", "M21 8V5a2 2 0 0 0-2-2h-3") ])
+                    Svg.path (stroke @ [ svg.custom ("d", "M3 16v3a2 2 0 0 0 2 2h3") ])
+                    Svg.path (stroke @ [ svg.custom ("d", "M16 21h3a2 2 0 0 0 2-2v-3") ])
+                ]
+            let icZoomOut =
+                icon [
+                    Svg.circle (stroke @ [ svg.cx 11; svg.cy 11; svg.r 7 ])
+                    Svg.line (stroke @ [ svg.x1 21; svg.y1 21; svg.x2 16.65; svg.y2 16.65 ])
+                    Svg.line (stroke @ [ svg.x1 8; svg.y1 11; svg.x2 14; svg.y2 11 ])
+                ]
+            let icZoomIn =
+                icon [
+                    Svg.circle (stroke @ [ svg.cx 11; svg.cy 11; svg.r 7 ])
+                    Svg.line (stroke @ [ svg.x1 21; svg.y1 21; svg.x2 16.65; svg.y2 16.65 ])
+                    Svg.line (stroke @ [ svg.x1 11; svg.y1 8; svg.x2 11; svg.y2 14 ])
+                    Svg.line (stroke @ [ svg.x1 8; svg.y1 11; svg.x2 14; svg.y2 11 ])
+                ]
+            let icHome =
+                icon [
+                    Svg.path (stroke @ [ svg.custom ("d", "M3 10.5L12 3l9 7.5") ])
+                    Svg.path (stroke @ [ svg.custom ("d", "M5 9.5V21h14V9.5") ])
+                ]
+            // 工具按钮：纯图标，title 提供原生悬停提示。
+            let toolBtn (ic: ReactElement) (tip: string) (msg: Msg) (enabled: bool) =
+                Html.button [
+                    prop.className "fabdraw-tool-btn fabdraw-icon-btn"
+                    prop.disabled (not enabled)
+                    prop.title tip
+                    prop.onClick (fun _ -> dispatch msg)
+                    prop.children [ ic ]
+                ]
+            let sep = Html.div [ prop.className "sep" ]
+            let hasSelection =
+                not (Set.isEmpty model.selection.nodeIds)
+                || not (Set.isEmpty model.selection.edgeIds)
+            // 缩放预设档位；当前为自定义比例时追加一档显示实际值。
+            let zoomPresets = [ 0.25; 0.5; 0.75; 1.0; 1.5; 2.0; 3.0 ]
+            let zoomOptions =
+                if List.exists (fun z -> abs (z - vp.zoom) < 0.001) zoomPresets then
+                    zoomPresets
+                else
+                    vp.zoom :: zoomPresets |> List.sort
+
+            Html.div [
+                prop.className "fabdraw-toolbar"
+                prop.children [
+                    Html.div [
+                        prop.className "group"
+                        prop.children [
+                            // 添加节点：打开形状选择面板（锚点取按钮左下角）。
+                            Html.button [
+                                prop.className "fabdraw-tool-btn fabdraw-icon-btn"
+                                prop.title "添加节点"
+                                prop.onMouseDown (fun ev -> ev.stopPropagation ())
+                                prop.onClick (fun ev ->
+                                    dispatch (ToggleMenu(MenuShapes, anchorOf ev)))
+                                prop.children [ icPlus ]
+                            ]
+                            toolBtn icUndo "撤销 (Ctrl+Z)" Undo (not model.history.past.IsEmpty)
+                            toolBtn icRedo "重做 (Ctrl+Y)" Redo (not model.history.future.IsEmpty)
+                            toolBtn icTrash "删除选中 (Delete)" DeleteSelected hasSelection
+                        ]
+                    ]
+                    sep
+                    Html.div [
+                        prop.className "group"
+                        prop.children [
+                            toolBtn icFit "适应窗口" FitToView true
+                            toolBtn icZoomOut "缩小" ZoomOut true
+                            // 缩放比例下拉：选择预设比例。
+                            Html.select [
+                                prop.title "缩放比例"
+                                prop.value (string vp.zoom)
+                                prop.onChange (fun (v: string) ->
+                                    dispatch (SetZoom(float v)))
+                                prop.children [
+                                    for z in zoomOptions ->
+                                        Html.option [
+                                            prop.value (string z)
+                                            prop.text (sprintf "%.0f%%" (z * 100.0))
+                                        ]
+                                ]
+                            ]
+                            toolBtn icZoomIn "放大" ZoomIn true
+                            toolBtn icHome "重置视图" ResetView true
+                        ]
+                    ]
+                    // sep
+                    // Html.div [
+                    //     prop.className "group"
+                    //     prop.children [
+                    //         toolBtn
+                    //             (if model.showGrid then "网格:开" else "网格:关")
+                    //             ToggleGrid
+                    //             true
+                    //         toolBtn
+                    //             (if model.snapToGrid then "吸附:开" else "吸附:关")
+                    //             ToggleSnap
+                    //             true
+                    //         toolBtn
+                    //             (if model.showGuides then "参考线:开" else "参考线:关")
+                    //             ToggleGuides
+                    //             true
+                    //     ]
+                    // ]
+                ]
+            ]
+
+            // 画布 + 右侧样式面板（横向 flex：画布占满剩余，面板固定宽）。
             Html.div [
                 prop.style [
                     style.flexGrow 1
                     style.flexShrink 1
                     style.flexBasis 0
-                    style.position.relative
-                    style.minHeight 0
-                    // 作为 flex 容器，内部 svg 的 flex:1 1 auto 才能撑满高度。
                     style.display.flex
+                    style.minHeight 0
                 ]
                 prop.children [
-                    Canvas model dispatch
+                    // 画布 + 内联编辑覆盖层（共用一个相对定位容器，保证坐标对齐）。
+                    Html.div [
+                        prop.style [
+                            style.flexGrow 1
+                            style.flexShrink 1
+                            style.flexBasis 0
+                            style.position.relative
+                            style.minHeight 0
+                            // 作为 flex 容器，内部 svg 的 flex:1 1 auto 才能撑满高度。
+                            style.display.flex
+                        ]
+                        prop.children [
+                            Canvas model dispatch
 
-                    // 内联文本编辑：按视口变换把目标锚点换算到屏幕坐标，
-                    // 用 HTML input 覆盖（屏幕固定字号，不随缩放拉伸）。
-                    yield!
-                        model.editing
-                        |> Option.map (fun target ->
-                            let initial, worldPos =
-                                match target with
-                                | EditingNode id ->
-                                    let n = model.diagram.nodes.[id]
-                                    n.title, Rect.center n.Bounds
-                                | EditingEdge id ->
-                                    let e = model.diagram.edges.[id]
-                                    let anchor =
-                                        edgeLabelAnchor
-                                            model.diagram.nodes.[e.source.nodeId]
-                                            model.diagram.nodes.[e.target.nodeId]
-                                            e
-                                    e.label, anchor
-                            TextEditor
-                                initial
-                                (worldToScreen vp worldPos)
-                                (fun text -> dispatch (CommitEdit text))
-                                (fun () -> dispatch CancelEdit))
-                        |> Option.toList
+                            // 内联文本编辑：按视口变换把目标锚点换算到屏幕坐标，
+                            // 用 HTML input 覆盖（屏幕固定字号，不随缩放拉伸）。
+                            yield!
+                                model.editing
+                                |> Option.map (fun target ->
+                                    let initial, worldPos =
+                                        match target with
+                                        | EditingNode id ->
+                                            let n = model.diagram.nodes.[id]
+                                            n.title, Rect.center n.Bounds
+                                        | EditingEdge id ->
+                                            let e = model.diagram.edges.[id]
+                                            let anchor =
+                                                edgeLabelAnchor
+                                                    model.diagram.nodes.[e.source.nodeId]
+                                                    model.diagram.nodes.[e.target.nodeId]
+                                                    e
+                                            e.label, anchor
+                                    TextEditor
+                                        initial
+                                        (worldToScreen vp worldPos)
+                                        (fun text -> dispatch (CommitEdit text))
+                                        (fun () -> dispatch CancelEdit))
+                                |> Option.toList
+                        ]
+                    ]
+
+                    // 右侧样式面板（可在「视图」菜单隐藏）。
+                    if model.showStylePanel then StylePanel model dispatch
                 ]
             ]
+
+            // 菜单栏下拉（放在画布之后渲染：浮层为 position:fixed，
+            // 位置不依赖文档流；置于 Canvas 之后可避免条件渲染导致 Canvas
+            // 在子节点列表中位移、被 React 判定为重新挂载，从而重跑挂载
+            // effect（measure + FitToView），把用户的缩放/平移重置掉）。
+            match model.openMenu with
+            | Some MenuView ->
+                dropdown [
+                    menuItem "适应窗口" FitToView true
+                    menuItem "实际大小 (100%)" ZoomToActual true
+                    menuItem "重置视图" ResetView true
+                    divider
+                    toggleItem "显示网格" model.showGrid ToggleGrid
+                    toggleItem "网格吸附" model.snapToGrid ToggleSnap
+                    toggleItem "对齐参考线" model.showGuides ToggleGuides
+                    divider
+                    toggleItem "样式面板" model.showStylePanel ToggleStylePanel
+                ]
+            | Some MenuTheme ->
+                dropdown [
+                    for t in Theme.all ->
+                        let label =
+                            t.label + (if t = model.theme then "  ✓" else "")
+                        menuItem label (SetTheme t) true
+                ]
+            | Some MenuHelp ->
+                dropdown [
+                    menuItem "快捷键" ToggleShortcuts true
+                ]
+            | Some MenuShapes ->
+                // 形状选择面板：缩略图网格，点击即添加对应形状节点。
+                let shapes =
+                    [ Rectangle, "矩形"
+                      RoundedRectangle 8.0, "圆角矩形"
+                      Ellipse, "椭圆"
+                      Diamond, "菱形" ]
+                let shapeCard (shape: NodeShape) (label: string) =
+                    Html.button [
+                        prop.className "fabdraw-shape-card"
+                        prop.title label
+                        prop.onClick (fun _ ->
+                            dispatch (AddNode shape)
+                            dispatch CloseMenu)
+                        prop.children [
+                            Svg.svg [
+                                svg.width 48
+                                svg.height 36
+                                svg.custom ("viewBox", "0 0 48 36")
+                                svg.children [ shapeIcon 24.0 18.0 40.0 28.0 shape ]
+                            ]
+                        ]
+                    ]
+                popupAt model.menuAnchor.x model.menuAnchor.y [
+                    Html.div [
+                        prop.className "fabdraw-shape-grid"
+                        prop.children [
+                            for shape, label in shapes -> shapeCard shape label
+                        ]
+                    ]
+                ]
+            | None -> ()
+
+            // 快捷键帮助面板（同样置于画布之后，避免触发 Canvas 重挂载）。
+            if model.showShortcuts then
+                let shortcutRow (keys: string) (desc: string) =
+                    Html.tr [
+                        Html.td [ prop.className "keys"; prop.text keys ]
+                        Html.td [ prop.text desc ]
+                    ]
+                Html.div [
+                    prop.className "fabdraw-overlay"
+                    prop.onMouseDown (fun _ -> dispatch CloseOverlays)
+                    prop.onContextMenu (fun ev -> ev.preventDefault ())
+                    prop.children [
+                        Html.div [
+                            prop.className "fabdraw-modal"
+                            prop.onMouseDown (fun ev -> ev.stopPropagation ())
+                            prop.children [
+                                Html.h3 [ prop.text "快捷键" ]
+                                Html.table [
+                                    Html.tbody [
+                                        prop.children [
+                                            shortcutRow "双击 / F2" "编辑选中文本（Enter 提交、Esc 取消）"
+                                            shortcutRow "Delete / Backspace" "删除选中"
+                                            shortcutRow "Ctrl + A" "全选"
+                                            shortcutRow "Ctrl + Z / Y" "撤销 / 重做"
+                                            shortcutRow "Ctrl + C / X / V" "复制 / 剪切 / 粘贴"
+                                            shortcutRow "方向键" "微移选中（1 单位）"
+                                            shortcutRow "拖拽空白" "框选"
+                                            shortcutRow "Shift / Ctrl + 点击" "加选 / 减选"
+                                            shortcutRow "空格 + 左键拖拽 / 中键拖拽" "平移画布"
+                                            shortcutRow "滚轮" "以光标为锚点缩放"
+                                            shortcutRow "选中后拖四角方块" "调整节点大小"
+                                            shortcutRow "右键" "上下文菜单"
+                                            shortcutRow "Esc" "取消选择 / 关闭弹层"
+                                        ]
+                                    ]
+                                ]
+                                Html.div [
+                                    prop.className "modal-actions"
+                                    prop.children [
+                                        Html.button [
+                                            prop.text "关闭"
+                                            prop.onClick (fun _ -> dispatch ToggleShortcuts)
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
 
             // 右键上下文菜单（屏幕覆盖层）。
             match model.contextMenu with
@@ -1942,16 +2694,6 @@ let view (model: Model) (dispatch: Msg -> unit) =
                     Html.button [
                         prop.text label
                         prop.disabled (not enabled)
-                        prop.style [
-                            style.display.block
-                            style.width (length.percent 100)
-                            style.padding (6, 12)
-                            style.textAlign.left
-                            style.borderWidth 0
-                            style.backgroundColor.transparent
-                            style.fontSize 13
-                            style.color (if enabled then "#111827" else "#9ca3af")
-                        ]
                         prop.onClick (fun _ ->
                             if enabled then
                                 dispatch msg
@@ -1959,31 +2701,17 @@ let view (model: Model) (dispatch: Msg -> unit) =
                     ]
                 Html.div [
                     // 透明背景捕获外部点击以关闭。
-                    prop.style [
-                        style.position.fixedRelativeToWindow
-                        style.left 0
-                        style.top 0
-                        style.right 0
-                        style.bottom 0
-                        style.zIndex 50
-                    ]
+                    prop.className "fabdraw-overlay"
                     prop.onMouseDown (fun _ -> dispatch CloseContextMenu)
                     prop.onContextMenu (fun ev ->
                         ev.preventDefault ()
                         dispatch CloseContextMenu)
                     prop.children [
                         Html.div [
+                            prop.className "fabdraw-popup"
                             prop.style [
-                                style.position.fixedRelativeToWindow
                                 style.left (length.px menu.screenX)
                                 style.top (length.px menu.screenY)
-                                style.minWidth 160
-                                style.backgroundColor "#ffffff"
-                                style.border (1, borderStyle.solid, "#e5e7eb")
-                                style.borderRadius 6
-                                style.boxShadow (0, 4, 12, color.black)
-                                style.padding (4, 0)
-                                style.zIndex 51
                             ]
                             // 阻止点击菜单项时冒泡到背景导致立即关闭。
                             prop.onMouseDown (fun ev -> ev.stopPropagation ())
@@ -2006,24 +2734,12 @@ let view (model: Model) (dispatch: Msg -> unit) =
                                         |> List.tryHead
                                     StartEdit(n, e)
                                 )
-                                Html.div [
-                                    prop.style [
-                                        style.height 1
-                                        style.backgroundColor "#e5e7eb"
-                                        style.margin (4, 0)
-                                    ]
-                                ]
+                                Html.div [ prop.className "divider" ]
                                 item "复制" hasSelection Copy
                                 item "剪切" hasSelection Cut
                                 item "粘贴" hasClipboard Paste
                                 item "删除" hasSelection DeleteSelected
-                                Html.div [
-                                    prop.style [
-                                        style.height 1
-                                        style.backgroundColor "#e5e7eb"
-                                        style.margin (4, 0)
-                                    ]
-                                ]
+                                Html.div [ prop.className "divider" ]
                                 item "适应视图" true FitToView
                             ]
                         ]

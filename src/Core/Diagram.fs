@@ -50,12 +50,15 @@ type Endpoint =
 type EdgeStyle =
     { stroke: string
       strokeWidth: float
-      arrow: bool }
+      arrow: bool
+      /// 边标签文字颜色（无标签时忽略）。
+      textColor: string }
 
     static member Default =
         { stroke = "#6b7280"
           strokeWidth = 2.0
-          arrow = true }
+          arrow = true
+          textColor = "#374151" }
 
 type Edge =
     { id: EdgeId
