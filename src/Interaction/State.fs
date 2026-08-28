@@ -333,6 +333,18 @@ let zoomAt (vp: Viewport) (screen: Vec2) (factor: float) : Viewport =
         vp.offset + (worldAfter - worldBefore) * newZoom
     { zoom = newZoom; offset = offset }
 
+/// 直接缩放到精确比例（以指定屏幕点为锚点）。与 zoomAt 不同：zoom 直接取目标
+/// 值本身，而不是用「当前值 × 因子」回推，避免浮点乘除把 0.5 变成
+/// 0.49999999999999994——那会让缩放下拉框受控值与选项字符串（"0.5"）不匹配、
+/// 回落到第一项。用于下拉选档、实际大小等「跳到精确档位」的场景。
+let zoomToExact (vp: Viewport) (screen: Vec2) (target: float) : Viewport =
+    let newZoom = clamp 0.2 3.0 target
+    let worldBefore = screenToWorld vp screen
+    let worldAfter = screenToWorld { vp with zoom = newZoom } screen
+    let offset =
+        vp.offset + (worldAfter - worldBefore) * newZoom
+    { zoom = newZoom; offset = offset }
+
 /// 将世界坐标吸附到网格。
 let private snapValue (grid: float) (v: float) =
     if grid <= 0.0 then v else round (v / grid) * grid
@@ -1102,15 +1114,13 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | ZoomToActual ->
         // 缩放到 100%，以画布中心为锚点。
         let center = model.canvasSize * 0.5
-        let vp = zoomAt model.viewport center (1.0 / model.viewport.zoom)
+        let vp = zoomToExact model.viewport center 1.0
         { model with viewport = vp; animating = true }, Cmd.none
 
     | SetZoom zoom ->
-        // 缩放到指定比例，以画布中心为锚点；目标比例钳制在允许范围内。
-        let target = clamp 0.2 3.0 zoom
+        // 缩放到指定比例（精确档位），以画布中心为锚点。
         let center = model.canvasSize * 0.5
-        // zoomAt 内部对 zoom 再次钳制，结果与 target 一致；offset 按目标比例精确计算。
-        let vp = zoomAt model.viewport center (target / model.viewport.zoom)
+        let vp = zoomToExact model.viewport center zoom
         { model with viewport = vp; animating = true }, Cmd.none
 
     | SetTheme theme ->
