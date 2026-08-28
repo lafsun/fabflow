@@ -399,9 +399,17 @@
         background: var(--canvas-bg);
         cursor: default;
         display: block;
-        /* 拖拽节点/框选时禁止选中文本 */
+        /* 拖拽节点/框选/连线时禁止选中文本 */
         user-select: none;
         -webkit-user-select: none;
+        /* 禁止 SVG 元素被浏览器原生拖拽（拖出虚影、抢占 mousemove/mouseup） */
+        -webkit-user-drag: none;
+        -moz-user-drag: none;
+      }
+      /* 画布内所有图元都不参与原生拖拽 */
+      .fabdraw-canvas * {
+        -webkit-user-drag: none;
+        -moz-user-drag: none;
       }
       /* 按钮触发的视图变化：世界变换平滑过渡 */
       .fabdraw-world-animating {

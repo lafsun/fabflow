@@ -3,6 +3,7 @@ module FabDraw.Interaction.State
 open Fable.Core
 open Feliz
 open Elmish
+open Elmish.React
 open Browser
 open FabDraw.Core.Geometry
 open FabDraw.Core.Diagram
@@ -297,16 +298,20 @@ let private nodesInRect (diagram: Diagram) (r: Rect) : Set<NodeId> =
 /// 世界坐标点命中的节点 id（点在包围盒内），排除指定节点。
 /// 后加入 Map 的节点后绘制（在上层），故逆序优先返回上层节点。
 let private nodeAtPoint (diagram: Diagram) (except: NodeId option) (p: Vec2) : NodeId option =
+    // 命中包围盒向外膨胀约一个锚点半径：边锚点骑在包围盒边界上，
+    // 其命中圆点有约一半（~8px）伸到包围盒外；不膨胀时鼠标停在
+    // 锚点外半圈会识别不到目标节点而连不上线。
+    let pad = 8.0
     diagram.nodes
     |> Map.toSeq
     |> Seq.tryFindBack (fun (id, n) ->
         (match except with
          | Some e -> id <> e
          | None -> true)
-        && p.x >= n.position.x
-        && p.x <= n.position.x + n.size.x
-        && p.y >= n.position.y
-        && p.y <= n.position.y + n.size.y)
+        && p.x >= n.position.x - pad
+        && p.x <= n.position.x + n.size.x + pad
+        && p.y >= n.position.y - pad
+        && p.y <= n.position.y + n.size.y + pad)
     |> Option.map fst
 
 /// 目标节点上离光标最近的连接端口（连线释放时吸附用）。
@@ -1527,6 +1532,79 @@ let private localPoint (ev: Browser.Types.MouseEvent) : Vec2 =
 let private worldTransform (vp: Viewport) =
     sprintf "translate(%f,%f) scale(%f)" vp.offset.x vp.offset.y vp.zoom
 
+// ===== 记忆化渲染（lazyView / React.memo）=====
+// 每个节点/边是一个被 memo 包裹的组件：只有当它自己的 model 部分发生变化时
+// 才重建元素树并交给 React 协调；否则整个子树直接跳过（既不重算 F# 视图，也不
+// 进入 DOM diff）。事件回调全部在组件内部构造，不作为 props 传入，因此不会因
+// 「每次渲染都新建闭包」而破坏记忆化。
+
+/// 节点渲染所需的非节点数据（随选择/悬停/编辑/空格平移态变化）。
+/// 所有字段均为可结构比较的基本类型，未变化的节点整体跳过。
+type NodeRenderFlags =
+    { selected: bool
+      hideLabel: bool
+      showPorts: bool
+      spaceDown: bool }
+
+/// 单个节点的记忆化视图：参数为 (节点, 标志) 元组与 dispatch；
+/// lazyView3 用 F# 结构相等比较该元组，dispatch 不参与比较。
+let private nodeView (n: Node) (flags: NodeRenderFlags) (dispatch: Msg -> unit) =
+    renderNode
+        flags.selected
+        flags.hideLabel
+        flags.showPorts
+        (fun id -> dispatch (NodeHover(Some id)))
+        (fun id -> dispatch (NodeHover None))
+        (fun id ev ->
+            if ev.button = 0.0 && not flags.spaceDown then
+                ev.preventDefault ()
+                ev.stopPropagation ()
+                let p = localPoint ev
+                let additive = ev.shiftKey || ev.ctrlKey || ev.metaKey
+                dispatch (NodeMouseDown(id, p.x, p.y, additive)))
+        (fun id port ev ->
+            if ev.button = 0.0 && not flags.spaceDown then
+                ev.preventDefault ()
+                ev.stopPropagation ()
+                let p = localPoint ev
+                dispatch (PortMouseDown(id, port, p.x, p.y)))
+        (fun id handle ev ->
+            if ev.button = 0.0 && not flags.spaceDown then
+                ev.preventDefault ()
+                ev.stopPropagation ()
+                let p = localPoint ev
+                dispatch (ResizeMouseDown(id, handle, p.x, p.y)))
+        n
+
+let private lazyNodeView = lazyView3 nodeView
+
+/// 单条边的记忆化视图：参数为 (边, 端点节点+标志) 元组与 dispatch。
+/// 边的几何只依赖源/目标两个端点节点，故仅这两个节点或边自身/标志变化时才重绘，
+/// 与其它节点无关。
+type EdgeRenderData =
+    { edge: Edge
+      source: Node
+      target: Node
+      selected: bool
+      hideLabel: bool
+      spaceDown: bool }
+
+let private edgeView (data: EdgeRenderData) (dispatch: Msg -> unit) =
+    renderEdge
+        data.selected
+        data.hideLabel
+        (fun id ev ->
+            if ev.button = 0.0 && not data.spaceDown then
+                ev.preventDefault ()
+                ev.stopPropagation ()
+                let additive = ev.shiftKey || ev.ctrlKey || ev.metaKey
+                dispatch (EdgeMouseDown(id, additive)))
+        data.source
+        data.target
+        data.edge
+
+let private lazyEdgeView = lazyView2 edgeView
+
 /// ResizeObserver 在 Fable.Browser.Dom 中没有绑定类型，通过 Emit 动态构造。
 [<Emit("new ResizeObserver($0)")>]
 let private newResizeObserver (callback: Browser.Types.Element -> unit) : obj = jsNative
@@ -1543,6 +1621,18 @@ let private addWheelListener (el: Browser.Types.EventTarget) (handler: Browser.T
 [<Emit("$0.removeEventListener('wheel', $1)")>]
 let private removeWheelListener (el: Browser.Types.EventTarget) (handler: Browser.Types.Event -> unit) : unit = jsNative
 
+// 拖拽期间的 window 鼠标监听用 passive:false，以便 preventDefault 生效。
+// add/remove 共用同一 options 引用，确保监听器能被正确移除。
+let private mouseListenerOpts =
+    {| passive = false
+       capture = false |}
+
+[<Emit("$0.addEventListener($1, $2, $3)")>]
+let private addMouseListener (el: Browser.Types.EventTarget) (name: string) (handler: Browser.Types.Event -> unit) (opts: obj) : unit = jsNative
+
+[<Emit("$0.removeEventListener($1, $2, $3)")>]
+let private removeMouseListener (el: Browser.Types.EventTarget) (name: string) (handler: Browser.Types.Event -> unit) (opts: obj) : unit = jsNative
+
 [<Emit("requestAnimationFrame($0)")>]
 let private raf (cb: float -> unit) : float = jsNative
 
@@ -1556,6 +1646,10 @@ let private closestNodeId (ev: Browser.Types.Event) : string = jsNative
 /// 同上，查找带 data-edge-id 的元素（双击边时使用）。
 [<Emit("(() => { const t = $0.target; const e = t && t.closest && t.closest('[data-edge-id]'); return e ? e.getAttribute('data-edge-id') : null; })()")>]
 let private closestEdgeId (ev: Browser.Types.Event) : string = jsNative
+
+/// 事件目标是否落在元素 el 之外（内联编辑时判断点击是否发生在输入框外）。
+[<Emit("(() => { const t = $0.target; const el = $1; return !(el && t && (t === el || (el.contains && el.contains(t)))); })()")>]
+let private isOutside (ev: Browser.Types.Event) (el: Browser.Types.HTMLElement) : bool = jsNative
 
 /// 让输入框聚焦（Fable 绑定的类型不保证 focus 可见，用 Emit 直调）。
 [<Emit("$0.focus()")>]
@@ -1630,17 +1724,63 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                     | None -> Vec2.create clientX clientY
                 let onMove (ev: Browser.Types.Event) =
                     let mev = ev :?> Browser.Types.MouseEvent
+                    // 阻止拖拽期间的浏览器默认行为（文本选择、SVG/图片原生拖拽虚影等），
+                    // 否则原生 drag 可能抢走后续 mousemove/mouseup，导致拖拽状态无法收尾。
+                    ev.preventDefault ()
                     let p = pointFromClient mev.clientX mev.clientY
                     mouseRef.current <- Some p
                     dispatchRef.current (MouseMove(p.x, p.y))
-                let onUp (_ev: Browser.Types.Event) =
+                let onUp (ev: Browser.Types.Event) =
+                    ev.preventDefault ()
                     dispatchRef.current MouseUp
-                window.addEventListener ("mousemove", onMove)
-                window.addEventListener ("mouseup", onUp)
+                // passive:false，确保 preventDefault 生效。
+                addMouseListener window "mousemove" onMove (box mouseListenerOpts)
+                addMouseListener window "mouseup" onUp (box mouseListenerOpts)
                 fun () ->
-                    window.removeEventListener ("mousemove", onMove)
-                    window.removeEventListener ("mouseup", onUp)),
+                    removeMouseListener window "mousemove" onMove (box mouseListenerOpts)
+                    removeMouseListener window "mouseup" onUp (box mouseListenerOpts)),
         [| box dragging |]
+    )
+
+    // 键盘事件挂在 window 上：不依赖画布容器获得焦点。
+    // （画布 mousedown 调用了 preventDefault 会阻止默认聚焦，挂容器会导致
+    //  空格平移、撤销等快捷键失效；挂 window 可彻底规避焦点问题。）
+    React.useEffect (
+        (fun () ->
+            let tagOf (ev: Browser.Types.KeyboardEvent) =
+                match ev.target :?> Browser.Types.HTMLElement with
+                | null -> ""
+                | el -> el.tagName
+            let onKeyDown (ev: Browser.Types.Event) =
+                let ke = ev :?> Browser.Types.KeyboardEvent
+                let key = ke.key
+                // 空格用于「平移」临时模式，阻止默认（页面滚动/按钮激活）。
+                if key = " " || key = "Spacebar" then ev.preventDefault ()
+                // 拦截方向键，避免页面滚动。
+                if
+                    key = "ArrowLeft" || key = "ArrowRight"
+                    || key = "ArrowUp" || key = "ArrowDown"
+                then
+                    ev.preventDefault ()
+                // 拦截我们接管的 Ctrl 快捷键（尤其 Ctrl+A），避免浏览器默认全选页面文本。
+                let ctrl = ke.ctrlKey || ke.metaKey
+                if
+                    ctrl
+                    && (key = "a" || key = "A" || key = "z" || key = "Z"
+                        || key = "y" || key = "Y" || key = "c" || key = "C"
+                        || key = "x" || key = "X" || key = "v" || key = "V")
+                then
+                    ev.preventDefault ()
+                dispatchRef.current (KeyDown(key, ke.ctrlKey, ke.shiftKey, tagOf ke))
+            let onKeyUp (ev: Browser.Types.Event) =
+                let ke = ev :?> Browser.Types.KeyboardEvent
+                dispatchRef.current (KeyUp ke.key)
+            window.addEventListener ("keydown", onKeyDown)
+            window.addEventListener ("keyup", onKeyUp)
+            fun () ->
+                window.removeEventListener ("keydown", onKeyDown)
+                window.removeEventListener ("keyup", onKeyUp)),
+        [||]
     )
 
     // 让 rAF 循环始终读到最新画布尺寸。
@@ -1720,6 +1860,8 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                 ev.preventDefault ()
                 dispatch (StartPanning(p.x, p.y))
             else
+                // 左键背景：框选也是按住拖动，阻止默认行为避免文本选择/原生拖拽。
+                ev.preventDefault ()
                 let additive =
                     ev.shiftKey || ev.ctrlKey || ev.metaKey
                 dispatch (BackgroundMouseDown(p.x, p.y, additive)))
@@ -1771,27 +1913,26 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                 if model.animating then
                     svg.custom ("className", "fabdraw-world-animating")
                 svg.children [
-                    // 边（先画，置于节点下层）
+                    // 边（先画，置于节点下层）。每条边是记忆化组件：仅当其源/目标
+                    // 端点节点、边自身或选择/编辑标志变化时才重绘。
                     yield!
                         model.diagram.edges.Values
                         |> Seq.choose (fun e ->
-                            let hideLabel =
-                                model.editing = Some(EditingEdge e.id)
-                            renderEdge
-                                (Set.contains e.id model.selection.edgeIds)
-                                hideLabel
-                                (fun id ev ->
-                                    if ev.button = 0.0 && not model.spaceDown then
-                                        ev.stopPropagation ()
-                                        let additive =
-                                            ev.shiftKey
-                                            || ev.ctrlKey
-                                            || ev.metaKey
-                                        dispatch (EdgeMouseDown(id, additive)))
-                                model.diagram.nodes
-                                e)
+                            match model.diagram.nodes.TryFind e.source.nodeId,
+                                  model.diagram.nodes.TryFind e.target.nodeId with
+                            | Some s, Some t ->
+                                let data =
+                                    { edge = e
+                                      source = s
+                                      target = t
+                                      selected = Set.contains e.id model.selection.edgeIds
+                                      hideLabel = model.editing = Some(EditingEdge e.id)
+                                      spaceDown = model.spaceDown }
+                                lazyEdgeView data dispatch |> withKey e.id |> Some
+                            | _ -> None)
 
                     // 节点：仅处理左键；中键/右键/空格+左键冒泡到 SVG 走平移/菜单。
+                    // 每个节点是记忆化组件：节点记录或标志未变则整体跳过重建。
                     yield!
                         model.diagram.nodes.Values
                         |> Seq.map (fun n ->
@@ -1807,32 +1948,12 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                                     | Connecting (_, _, _, Some tid) -> tid = n.id
                                     | Reconnecting (_, _, _, Some tid) -> tid = n.id
                                     | _ -> false)
-                            renderNode
-                                selected
-                                hideTitle
-                                showPorts
-                                (fun id -> dispatch (NodeHover(Some id)))
-                                (fun id -> dispatch (NodeHover None))
-                                (fun id ev ->
-                                    if ev.button = 0.0 && not model.spaceDown then
-                                        ev.stopPropagation ()
-                                        let p = localPoint ev
-                                        let additive =
-                                            ev.shiftKey
-                                            || ev.ctrlKey
-                                            || ev.metaKey
-                                        dispatch (NodeMouseDown(id, p.x, p.y, additive)))
-                                (fun id port ev ->
-                                    if ev.button = 0.0 && not model.spaceDown then
-                                        ev.stopPropagation ()
-                                        let p = localPoint ev
-                                        dispatch (PortMouseDown(id, port, p.x, p.y)))
-                                (fun id handle ev ->
-                                    if ev.button = 0.0 && not model.spaceDown then
-                                        ev.stopPropagation ()
-                                        let p = localPoint ev
-                                        dispatch (ResizeMouseDown(id, handle, p.x, p.y)))
-                                n)
+                            let flags =
+                                { selected = selected
+                                  hideLabel = hideTitle
+                                  showPorts = showPorts
+                                  spaceDown = model.spaceDown }
+                            lazyNodeView n flags dispatch |> withKey n.id)
 
                     // 选中边的端点拖拽手柄（改接）：置于节点层之上，避免被节点填充遮挡。
                     // 正在改接的那条边不画手柄（改由橡皮筋预览接管）。
@@ -1846,6 +1967,7 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                                 renderEdgeEndpoints
                                     (fun id endRole ev ->
                                         if ev.button = 0.0 && not model.spaceDown then
+                                            ev.preventDefault ()
                                             ev.stopPropagation ()
                                             let p = localPoint ev
                                             dispatch (EdgeEndMouseDown(id, endRole, p.x, p.y)))
@@ -2192,6 +2314,16 @@ let TextEditor (initial: string) (screenPos: Vec2) (onCommit: string -> unit) (o
     let inputRef = React.useRef<Browser.Types.HTMLInputElement option> (None)
     // Escape 已触发取消时，阻止随后 blur 误提交。
     let doneRef = React.useRef false
+    let textRef = React.useRef text
+    let setTextBoth v = textRef.current <- v; setText v
+    let commit () =
+        if not doneRef.current then
+            doneRef.current <- true
+            onCommit textRef.current
+    let cancel () =
+        if not doneRef.current then
+            doneRef.current <- true
+            onCancel ()
     React.useEffect (
         (fun () ->
             match inputRef.current with
@@ -2199,24 +2331,29 @@ let TextEditor (initial: string) (screenPos: Vec2) (onCommit: string -> unit) (o
                 elFocus el
                 elSelect el
             | None -> ()
+            // 画布各处 mousedown 都 preventDefault（压制原生拖拽），会阻止 input 自然失焦，
+            // onBlur 因此不触发。这里在 window 捕获阶段监听：按下点不在输入框内即提交。
+            // 用捕获阶段是因为节点/边等 mousedown 会 stopPropagation（冒泡到不了 window），
+            // 捕获阶段先于它们执行，可保证点击图形也能正常提交。
+            let opts = box {| passive = false; capture = true |}
+            let onDown (ev: Browser.Types.Event) =
+                match inputRef.current with
+                | Some el when isOutside ev el -> commit ()
+                | _ -> ()
+            addMouseListener window "mousedown" onDown opts
             // 编辑器卸载时若未通过按钮结束（如失焦前组件被移除），按提交处理。
             fun () ->
-                if not doneRef.current then onCommit text),
+                removeMouseListener window "mousedown" onDown opts
+                if not doneRef.current then onCommit textRef.current),
         [||]
     )
-    let commit () =
-        if not doneRef.current then
-            doneRef.current <- true
-            onCommit text
-    let cancel () =
-        if not doneRef.current then
-            doneRef.current <- true
-            onCancel ()
+    // 双保险：切换编辑目标时若实例被复用，用新目标自身文本重置。
+    React.useEffect ((fun () -> setTextBoth initial), [| box initial |])
     Html.input [
         prop.custom ("ref", inputRef)
         prop.type' "text"
         prop.value text
-        prop.onChange setText
+        prop.onChange setTextBoth
         prop.onBlur (fun _ -> commit ())
         prop.onKeyDown (fun ev ->
             match ev.key with
@@ -2261,40 +2398,8 @@ let view (model: Model) (dispatch: Msg -> unit) =
             style.flexDirection.column
             style.fontFamily "system-ui, -apple-system, sans-serif"
         ]
-        // 使容器可聚焦以接收全局键盘事件。
+        // 键盘事件改由 window 监听（见上方 useEffect），不依赖容器聚焦。
         prop.tabIndex 0
-        prop.onKeyDown (fun ev ->
-            let key = ev.key
-            // 空格用于「平移」临时模式，阻止默认（页面滚动/按钮激活）。
-            if key = " " || key = "Spacebar" then
-                ev.preventDefault ()
-            // 拦截方向键，避免页面滚动。
-            if
-                key = "ArrowLeft"
-                || key = "ArrowRight"
-                || key = "ArrowUp"
-                || key = "ArrowDown"
-            then
-                ev.preventDefault ()
-            // 拦截我们接管的 Ctrl 快捷键（尤其 Ctrl+A），避免浏览器默认全选页面文本。
-            let ctrl = ev.ctrlKey || ev.metaKey
-
-            if
-                ctrl
-                && (key = "a" || key = "A" || key = "z" || key = "Z"
-                    || key = "y" || key = "Y" || key = "c" || key = "C"
-                    || key = "x" || key = "X" || key = "v" || key = "V")
-            then
-                ev.preventDefault ()
-            dispatch (
-                KeyDown(
-                    key,
-                    ev.ctrlKey,
-                    ev.shiftKey,
-                    (ev.target :?> Browser.Types.Element).tagName
-                )
-            ))
-        prop.onKeyUp (fun ev -> dispatch (KeyUp ev.key))
         prop.children [
             // ============ 菜单栏 ============
             // 从点击事件取触发元素相对视口的左下角，作为弹层定位锚点。

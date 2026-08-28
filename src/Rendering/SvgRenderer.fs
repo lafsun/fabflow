@@ -255,73 +255,71 @@ let arrowDefs () =
         ]
     ]
 
-/// 渲染单条边。hideLabel 为 true 时不画标签（内联编辑中由输入框接管）。
+/// 渲染单条边。s/t 为源/目标端节点（几何仅依赖这两个节点，避免传入整张节点表）。
+/// hideLabel 为 true 时不画标签（内联编辑中由输入框接管）。
 let renderEdge
     (selected: bool)
     (hideLabel: bool)
     (onMouseDown: EdgeId -> Browser.Types.MouseEvent -> unit)
-    (nodes: Map<NodeId, Node>)
+    (s: Node)
+    (t: Node)
     (e: Edge) =
-    match nodes.TryFind e.source.nodeId, nodes.TryFind e.target.nodeId with
-    | Some s, Some t ->
-        let d = edgePath s t e
-        Svg.g [
-            svg.custom ("data-edge-id", e.id)
-            svg.onMouseDown (fun ev -> onMouseDown e.id ev)
-            svg.children [
-                // 透明粗路径：扩大点击命中区域，方便点中较细的线段。
+    let d = edgePath s t e
+    Svg.g [
+        svg.custom ("data-edge-id", e.id)
+        svg.onMouseDown (fun ev -> onMouseDown e.id ev)
+        svg.children [
+            // 透明粗路径：扩大点击命中区域，方便点中较细的线段。
+            Svg.path [
+                svg.d d
+                svg.fill "none"
+                svg.stroke "transparent"
+                svg.strokeWidth 12.0
+                svg.custom ("vectorEffect", "non-scaling-stroke")
+                svg.custom ("cursor", "pointer")
+            ]
+            // 选中指示：线下方叠一条半透明蓝色粗线作为光晕，不覆盖线自身颜色。
+            if selected then
                 Svg.path [
                     svg.d d
                     svg.fill "none"
-                    svg.stroke "transparent"
-                    svg.strokeWidth 12.0
+                    svg.stroke "#2563eb"
+                    svg.strokeWidth (e.style.strokeWidth + 6.0)
                     svg.custom ("vectorEffect", "non-scaling-stroke")
-                    svg.custom ("cursor", "pointer")
-                ]
-                // 选中指示：线下方叠一条半透明蓝色粗线作为光晕，不覆盖线自身颜色。
-                if selected then
-                    Svg.path [
-                        svg.d d
-                        svg.fill "none"
-                        svg.stroke "#2563eb"
-                        svg.strokeWidth (e.style.strokeWidth + 6.0)
-                        svg.custom ("vectorEffect", "non-scaling-stroke")
-                        svg.custom ("opacity", 0.25)
-                        svg.custom ("strokeLinecap", "round")
-                        svg.custom ("pointerEvents", "none")
-                    ]
-                // 可见线段（始终使用边自身颜色；箭头经 context-stroke 跟随）。
-                Svg.path [
-                    svg.d d
-                    svg.fill "none"
-                    svg.stroke e.style.stroke
-                    svg.strokeWidth e.style.strokeWidth
-                    svg.custom ("vectorEffect", "non-scaling-stroke")
-                    svg.custom ("markerEnd", "url(#fabdraw-arrow)")
+                    svg.custom ("opacity", 0.25)
+                    svg.custom ("strokeLinecap", "round")
                     svg.custom ("pointerEvents", "none")
                 ]
-                // 标签：曲线中点居中，白色描边 halo 保证在线段上可读；
-                // 不拦截指针事件，双击落到线段上。颜色用边自身文字色。
-                if not hideLabel && e.label.Trim().Length > 0 then
-                    let anchor = edgeLabelAnchor s t e
-                    Svg.text [
-                        svg.x anchor.x
-                        svg.y anchor.y
-                        svg.fill e.style.textColor
-                        svg.fontSize 12
-                        svg.custom ("textAnchor", "middle")
-                        svg.custom ("dominantBaseline", "central")
-                        svg.custom ("paintOrder", "stroke")
-                        svg.custom ("stroke", "#ffffff")
-                        svg.custom ("strokeWidth", 3)
-                        svg.custom ("vectorEffect", "non-scaling-stroke")
-                        svg.custom ("pointerEvents", "none")
-                        svg.text e.label
-                    ]
+            // 可见线段（始终使用边自身颜色；箭头经 context-stroke 跟随）。
+            Svg.path [
+                svg.d d
+                svg.fill "none"
+                svg.stroke e.style.stroke
+                svg.strokeWidth e.style.strokeWidth
+                svg.custom ("vectorEffect", "non-scaling-stroke")
+                svg.custom ("markerEnd", "url(#fabdraw-arrow)")
+                svg.custom ("pointerEvents", "none")
             ]
+            // 标签：曲线中点居中，白色描边 halo 保证在线段上可读；
+            // 不拦截指针事件，双击落到线段上。颜色用边自身文字色。
+            if not hideLabel && e.label.Trim().Length > 0 then
+                let anchor = edgeLabelAnchor s t e
+                Svg.text [
+                    svg.x anchor.x
+                    svg.y anchor.y
+                    svg.fill e.style.textColor
+                    svg.fontSize 12
+                    svg.custom ("textAnchor", "middle")
+                    svg.custom ("dominantBaseline", "central")
+                    svg.custom ("paintOrder", "stroke")
+                    svg.custom ("stroke", "#ffffff")
+                    svg.custom ("strokeWidth", 3)
+                    svg.custom ("vectorEffect", "non-scaling-stroke")
+                    svg.custom ("pointerEvents", "none")
+                    svg.text e.label
+                ]
         ]
-        |> Some
-    | _ -> None
+    ]
 
 /// 边的端点角色：源端或目标端（拖动改接时区分改哪一头）。
 type EdgeEnd =
@@ -388,7 +386,7 @@ let renderNode
             svg.onMouseDown (fun ev -> onPortMouseDown n.id port ev)
             svg.children [
                 Svg.circle [
-                    svg.cx p.x; svg.cy p.y; svg.r 9.0
+                    svg.cx p.x; svg.cy p.y; svg.r 8.0
                     svg.fill "transparent"
                 ]
                 Svg.circle [
@@ -402,28 +400,29 @@ let renderNode
             ]
         ]
     // 调整大小柄：仅选中时显示；白色小方块带蓝色描边，透明扩大命中区。
-    // 命中区仅朝斜外侧（远离形状角）延伸，与边柄「向外细条」同理：
-    // 角连接锚点命中圆（r=9，中心在形状角）与角柄中心相距 pad*√2≈14.1，
-    // 命中区若向内扩就会吞掉角锚点，故仅覆盖可见方块及更外侧区域。
+    // 命中方块沿两条轴向：朝斜外侧延伸 12（好抓）、朝形状一侧延伸 4（恰好
+    // 覆盖可见方块内侧半段，使其压在虚线框上的部分也能拖动）。朝内侧只到
+    // p+4：角连接锚点中心在形状角（距角柄中心 pad*√2≈14.1），锚点命中圆 r=8，
+    // 命中方块内界 (p+4,p+4) 到锚点中心距离 6√2≈8.5 ≈ 8，与锚点圆基本接壤不重叠。
     let renderResize h =
         let p = resizeHandlePosition n h
-        // 各角柄的外侧方向（命中区只朝该方向延伸）。
+        // 各角柄的外侧方向。
         let ox, oy =
             match h with
             | TopLeft -> -1.0, -1.0
             | TopRight -> 1.0, -1.0
             | BottomLeft -> -1.0, 1.0
             | _ -> 1.0, 1.0
-        // 命中方块：从柄中心沿外侧方向取 12，覆盖可见方块（半宽 4）及其外侧。
-        let hitX = if ox < 0.0 then p.x - 12.0 else p.x
-        let hitY = if oy < 0.0 then p.y - 12.0 else p.y
+        // 命中方块：外侧 12、内侧 4，整段 16；覆盖整个可见方块（半宽 4）并向外延伸。
+        let hitX = if ox < 0.0 then p.x - 12.0 else p.x - 4.0
+        let hitY = if oy < 0.0 then p.y - 12.0 else p.y - 4.0
         Svg.g [
             svg.custom ("cursor", resizeHandleCursor h)
             svg.onMouseDown (fun ev -> onResizeMouseDown n.id h ev)
             svg.children [
                 Svg.rect [
                     svg.x hitX; svg.y hitY
-                    svg.width 12.0; svg.height 12.0
+                    svg.width 16.0; svg.height 16.0
                     svg.fill "transparent"
                 ]
                 Svg.rect [
@@ -488,18 +487,19 @@ let renderNode
                     svg.rx 1.5; svg.fill "#ffffff"; svg.stroke "#2563eb"; svg.strokeWidth 1.5
                     svg.custom ("vectorEffect", "non-scaling-stroke"); svg.custom ("pointerEvents", "none")
                 ]
-        // 命中区：沿柄条方向宽 16（好抓），垂直方向仅「向外」延伸 8、向内 1，
-        // 避免盖住内侧的连线端口（端口命中圆半径 9，与此处内界恰好相接）。
+        // 命中区：沿柄条方向宽 16（好抓），垂直方向「向外」延伸 8、向内 2
+        // （恰好盖住可见条内侧半段）。内界在形状边外 8px，与连线端口命中圆
+        // （r=8，中心在形状边）外缘正好接壤，无缝且不重叠。
         let hit =
             match h with
             | Top ->
-                Svg.rect [ svg.x (px - 8.0); svg.y (py - 8.0); svg.width 16.0; svg.height 9.0; svg.fill "transparent" ]
+                Svg.rect [ svg.x (px - 8.0); svg.y (py - 8.0); svg.width 16.0; svg.height 10.0; svg.fill "transparent" ]
             | Bottom ->
-                Svg.rect [ svg.x (px - 8.0); svg.y (py - 1.0); svg.width 16.0; svg.height 9.0; svg.fill "transparent" ]
+                Svg.rect [ svg.x (px - 8.0); svg.y (py - 2.0); svg.width 16.0; svg.height 10.0; svg.fill "transparent" ]
             | Left ->
-                Svg.rect [ svg.x (px - 8.0); svg.y (py - 8.0); svg.width 9.0; svg.height 16.0; svg.fill "transparent" ]
+                Svg.rect [ svg.x (px - 8.0); svg.y (py - 8.0); svg.width 10.0; svg.height 16.0; svg.fill "transparent" ]
             | _ ->
-                Svg.rect [ svg.x (px - 1.0); svg.y (py - 8.0); svg.width 9.0; svg.height 16.0; svg.fill "transparent" ]
+                Svg.rect [ svg.x (px - 2.0); svg.y (py - 8.0); svg.width 10.0; svg.height 16.0; svg.fill "transparent" ]
         Svg.g [
             svg.custom ("cursor", resizeHandleCursor h)
             svg.onMouseDown (fun ev -> onResizeMouseDown n.id h ev)
