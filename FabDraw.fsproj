@@ -19,7 +19,9 @@
     <PackageReference Include="Fable.Core" Version="5.2.0" />
     <PackageReference Include="Fable.Browser.Dom" Version="2.20.0" />
     <PackageReference Include="Fable.Elmish" Version="5.0.2" />
+    <PackageReference Include="Fable.Elmish.Browser" Version="4.1.0" />
     <PackageReference Include="Fable.Elmish.React" Version="5.6.0" />
+    <PackageReference Include="Fable.Elmish.UrlParser" Version="1.0.2" />
     <PackageReference Include="Feliz" Version="3.3.3" />
   </ItemGroup>
 
