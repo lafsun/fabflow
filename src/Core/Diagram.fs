@@ -1,6 +1,6 @@
-module FabDraw.Core.Diagram
+module FabFlow.Core.Diagram
 
-open FabDraw.Core.Geometry
+open FabFlow.Core.Geometry
 
 /// 节点形状。DSL 只描述「画什么」，具体 SVG path 由渲染器决定。
 type NodeShape =

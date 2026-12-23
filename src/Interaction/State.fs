@@ -1,13 +1,13 @@
-module FabDraw.Interaction.State
+module FabFlow.Interaction.State
 
 open Fable.Core
 open Feliz
 open Elmish
 open Elmish.React
 open Browser
-open FabDraw.Core.Geometry
-open FabDraw.Core.Diagram
-open FabDraw.Rendering.SvgRenderer
+open FabFlow.Core.Geometry
+open FabFlow.Core.Diagram
+open FabFlow.Rendering.SvgRenderer
 
 /// 视口：世界坐标 → 屏幕坐标的变换。
 /// screen = world * zoom + offset
@@ -597,7 +597,7 @@ let private applyTheme (themeId: string) : unit = jsNative
 
 /// 读取上次保存的主题（index.html 引导脚本已据此设置 data-theme，这里保持一致）。
 let private initialTheme () : Theme =
-    Theme.fromString (storageGet "fabdraw-theme")
+    Theme.fromString (storageGet "fabflow-theme")
 
 let init () : Model * Cmd<Msg> =
     { diagram = sampleDiagram ()
@@ -609,9 +609,9 @@ let init () : Model * Cmd<Msg> =
       canvasSize = Vec2.zero
       animating = false
       spaceDown = false
-      showGrid = initialBool "fabdraw-show-grid" true
-      snapToGrid = initialBool "fabdraw-snap-grid" false
-      showGuides = initialBool "fabdraw-show-guides" true
+      showGrid = initialBool "fabflow-show-grid" true
+      snapToGrid = initialBool "fabflow-snap-grid" false
+      showGuides = initialBool "fabflow-show-guides" true
       gridSize = 24.0
       guides = []
       contextMenu = None
@@ -621,7 +621,7 @@ let init () : Model * Cmd<Msg> =
       openMenu = None
       menuAnchor = Vec2.zero
       showShortcuts = false
-      showStylePanel = initialBool "fabdraw-show-stylepanel" true },
+      showStylePanel = initialBool "fabflow-show-stylepanel" true },
     Cmd.none
 
 /// 把当前 diagram 推入历史栈（执行一次「可撤销操作」前调用）。
@@ -1125,7 +1125,7 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
 
     | SetTheme theme ->
         applyTheme theme.id
-        storageSet "fabdraw-theme" theme.id
+        storageSet "fabflow-theme" theme.id
         { model with theme = theme; openMenu = None }, Cmd.none
 
     | ToggleMenu (menu, anchor) ->
@@ -1157,7 +1157,7 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
 
     | ToggleStylePanel ->
         let v = not model.showStylePanel
-        storageSetBool "fabdraw-show-stylepanel" v
+        storageSetBool "fabflow-show-stylepanel" v
         { model with showStylePanel = v }, Cmd.none
 
     | BeginStyleEdit ->
@@ -1392,17 +1392,17 @@ let rec update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
 
     | ToggleGrid ->
         let v = not model.showGrid
-        storageSetBool "fabdraw-show-grid" v
+        storageSetBool "fabflow-show-grid" v
         { model with showGrid = v }, Cmd.none
 
     | ToggleSnap ->
         let v = not model.snapToGrid
-        storageSetBool "fabdraw-snap-grid" v
+        storageSetBool "fabflow-snap-grid" v
         { model with snapToGrid = v }, Cmd.none
 
     | ToggleGuides ->
         let v = not model.showGuides
-        storageSetBool "fabdraw-show-guides" v
+        storageSetBool "fabflow-show-guides" v
         { model with showGuides = v; guides = [] },
         Cmd.none
 
@@ -1847,12 +1847,12 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                 match model.drag with
                 | DraggingNodes _ | Panning _ | Connecting _ | Reconnecting _ -> true
                 | _ -> false
-            [ "fabdraw-canvas"
-              if model.spaceDown then "fabdraw-canvas-panning"
-              if dragging then "fabdraw-canvas-dragging" ]
+            [ "fabflow-canvas"
+              if model.spaceDown then "fabflow-canvas-panning"
+              if dragging then "fabflow-canvas-dragging" ]
             |> String.concat " "
         )
-        svg.custom ("data-diagram", "fabdraw")
+        svg.custom ("data-diagram", "fabflow")
         svg.custom ("ref", svgRef)
 
         // 全局指针事件：中键平移 / 左键框选或交由节点处理；右键呼出上下文菜单。
@@ -1912,7 +1912,7 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                     svg.y -100000
                     svg.width 200000
                     svg.height 200000
-                    svg.fill "url(#fabdraw-grid)"
+                    svg.fill "url(#fabflow-grid)"
                     svg.custom ("pointerEvents", "none")
                 ]
 
@@ -1921,7 +1921,7 @@ let Canvas (model: Model) (dispatch: Msg -> unit) =
                 svg.custom ("transform", worldTransform vp)
                 // 按钮触发的视图变化启用平滑过渡；拖拽/滚轮时关闭以保证跟手。
                 if model.animating then
-                    svg.custom ("className", "fabdraw-world-animating")
+                    svg.custom ("className", "fabflow-world-animating")
                 svg.children [
                     // 边（先画，置于节点下层）。每条边是记忆化组件：仅当其源/目标
                     // 端点节点、边自身或选择/编辑标志变化时才重绘。
@@ -2252,7 +2252,7 @@ let StylePanel (model: Model) (dispatch: Msg -> unit) =
     // 一行：标签 + 颜色选择器。onMsg 携带该颜色值对应的样式消息；on=false 时禁用。
     let colorRow (label: string) (value: string) (on: bool) (onMsg: string -> Msg) =
         Html.div [
-            prop.className "fabdraw-style-row"
+            prop.className "fabflow-style-row"
             prop.children [
                 Html.label [ prop.text label ]
                 Html.input [
@@ -2269,7 +2269,7 @@ let StylePanel (model: Model) (dispatch: Msg -> unit) =
     // 描边粗细行：range 1–8 + 数值。onMsg 携带粗细值对应的样式消息。
     let widthRow (value: float) (on: bool) (onMsg: float -> Msg) =
         Html.div [
-            prop.className "fabdraw-style-row"
+            prop.className "fabflow-style-row"
             prop.children [
                 Html.label [ prop.text "粗细" ]
                 Html.input [
@@ -2283,18 +2283,18 @@ let StylePanel (model: Model) (dispatch: Msg -> unit) =
                     prop.onChange (fun (v: float) -> if on then dispatch (onMsg v))
                 ]
                 Html.span [
-                    prop.className "fabdraw-style-num"
+                    prop.className "fabflow-style-num"
                     prop.text (string (int value))
                 ]
             ]
         ]
 
     Html.aside [
-        prop.className "fabdraw-style-panel"
+        prop.className "fabflow-style-panel"
         prop.children [
             Html.h3 [ prop.text "样式" ]
             Html.div [
-                prop.className (if enabled then "" else "fabdraw-style-disabled")
+                prop.className (if enabled then "" else "fabflow-style-disabled")
                 prop.children [
                     // 填充仅节点有；边框 / 文字色节点与边（标签）共有。
                     colorRow "填充" fillColor isNode
@@ -2418,7 +2418,7 @@ let view (model: Model) (dispatch: Msg -> unit) =
                 Vec2.create r.left (r.bottom + 2.0)
             let menuBtn (menu: OpenMenu) (label: string) =
                 Html.button [
-                    prop.className "fabdraw-menu-btn"
+                    prop.className "fabflow-menu-btn"
                     prop.text label
                     // 菜单展开时遮罩覆盖全屏；按钮上的按下需阻止冒泡到遮罩，
                     // 否则先触发 CloseOverlays 再触发点击，toggle 会失效。
@@ -2446,12 +2446,12 @@ let view (model: Model) (dispatch: Msg -> unit) =
             // 下拉弹层：透明遮罩捕获外部点击关闭，内部 popup 阻止冒泡。
             let popupAt (x: float) (y: float) (items: ReactElement list) =
                 Html.div [
-                    prop.className "fabdraw-overlay"
+                    prop.className "fabflow-overlay"
                     prop.onMouseDown (fun _ -> dispatch CloseOverlays)
                     prop.onContextMenu (fun ev -> ev.preventDefault ())
                     prop.children [
                         Html.div [
-                            prop.className "fabdraw-popup"
+                            prop.className "fabflow-popup"
                             prop.style [ style.left (length.px x); style.top (length.px y) ]
                             prop.onMouseDown (fun ev -> ev.stopPropagation ())
                             prop.children items
@@ -2463,15 +2463,15 @@ let view (model: Model) (dispatch: Msg -> unit) =
                 popupAt model.menuAnchor.x model.menuAnchor.y items
 
             Html.div [
-                prop.className "fabdraw-menubar"
+                prop.className "fabflow-menubar"
                 prop.children [
-                    Html.span [ prop.className "app-title"; prop.text "FabDraw" ]
+                    Html.span [ prop.className "app-title"; prop.text "FabFlow" ]
                     menuBtn MenuView "视图"
                     menuBtn MenuTheme "主题"
                     menuBtn MenuHelp "帮助"
                     // Html.span [ prop.className "spacer" ]
                     // Html.span [
-                    //     prop.className "fabdraw-status"
+                    //     prop.className "fabflow-status"
                     //     prop.text
                     //         (sprintf
                     //             "缩放 %.0f%% · 节点 %d"
@@ -2545,7 +2545,7 @@ let view (model: Model) (dispatch: Msg -> unit) =
             // 工具按钮：纯图标，title 提供原生悬停提示。
             let toolBtn (ic: ReactElement) (tip: string) (msg: Msg) (enabled: bool) =
                 Html.button [
-                    prop.className "fabdraw-tool-btn fabdraw-icon-btn"
+                    prop.className "fabflow-tool-btn fabflow-icon-btn"
                     prop.disabled (not enabled)
                     prop.title tip
                     prop.onClick (fun _ -> dispatch msg)
@@ -2564,14 +2564,14 @@ let view (model: Model) (dispatch: Msg -> unit) =
                     vp.zoom :: zoomPresets |> List.sort
 
             Html.div [
-                prop.className "fabdraw-toolbar"
+                prop.className "fabflow-toolbar"
                 prop.children [
                     Html.div [
                         prop.className "group"
                         prop.children [
                             // 添加节点：打开形状选择面板（锚点取按钮左下角）。
                             Html.button [
-                                prop.className "fabdraw-tool-btn fabdraw-icon-btn"
+                                prop.className "fabflow-tool-btn fabflow-icon-btn"
                                 prop.title "添加节点"
                                 prop.onMouseDown (fun ev -> ev.stopPropagation ())
                                 prop.onClick (fun ev ->
@@ -2721,7 +2721,7 @@ let view (model: Model) (dispatch: Msg -> unit) =
                       Diamond, "菱形" ]
                 let shapeCard (shape: NodeShape) (label: string) =
                     Html.button [
-                        prop.className "fabdraw-shape-card"
+                        prop.className "fabflow-shape-card"
                         prop.title label
                         prop.onClick (fun _ ->
                             dispatch (AddNode shape)
@@ -2737,7 +2737,7 @@ let view (model: Model) (dispatch: Msg -> unit) =
                     ]
                 popupAt model.menuAnchor.x model.menuAnchor.y [
                     Html.div [
-                        prop.className "fabdraw-shape-grid"
+                        prop.className "fabflow-shape-grid"
                         prop.children [
                             for shape, label in shapes -> shapeCard shape label
                         ]
@@ -2753,12 +2753,12 @@ let view (model: Model) (dispatch: Msg -> unit) =
                         Html.td [ prop.text desc ]
                     ]
                 Html.div [
-                    prop.className "fabdraw-overlay"
+                    prop.className "fabflow-overlay"
                     prop.onMouseDown (fun _ -> dispatch CloseOverlays)
                     prop.onContextMenu (fun ev -> ev.preventDefault ())
                     prop.children [
                         Html.div [
-                            prop.className "fabdraw-modal"
+                            prop.className "fabflow-modal"
                             prop.onMouseDown (fun ev -> ev.stopPropagation ())
                             prop.children [
                                 Html.h3 [ prop.text "快捷键" ]
@@ -2816,14 +2816,14 @@ let view (model: Model) (dispatch: Msg -> unit) =
                     ]
                 Html.div [
                     // 透明背景捕获外部点击以关闭。
-                    prop.className "fabdraw-overlay"
+                    prop.className "fabflow-overlay"
                     prop.onMouseDown (fun _ -> dispatch CloseContextMenu)
                     prop.onContextMenu (fun ev ->
                         ev.preventDefault ()
                         dispatch CloseContextMenu)
                     prop.children [
                         Html.div [
-                            prop.className "fabdraw-popup"
+                            prop.className "fabflow-popup"
                             prop.style [
                                 style.left (length.px menu.screenX)
                                 style.top (length.px menu.screenY)

@@ -3,12 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>FabDraw</title>
+    <title>FabFlow</title>
     <script>
       // 挂载前设置主题，避免主题闪烁（FOUC）。
       (function () {
         try {
-          var t = localStorage.getItem('fabdraw-theme') || 'light';
+          var t = localStorage.getItem('fabflow-theme') || 'light';
           document.documentElement.setAttribute('data-theme', t);
         } catch (e) {
           document.documentElement.setAttribute('data-theme', 'light');
@@ -115,7 +115,7 @@
       }
 
       /* ============ 布局条 ============ */
-      .fabdraw-menubar {
+      .fabflow-menubar {
         display: flex;
         align-items: center;
         gap: 4px;
@@ -127,42 +127,42 @@
         user-select: none;
         -webkit-user-select: none;
       }
-      [data-theme='metro'] .fabdraw-menubar {
+      [data-theme='metro'] .fabflow-menubar {
         color: #ffffff;
         /* border-bottom: 2px solid #000000; */
       }
-      .fabdraw-menubar .app-title {
+      .fabflow-menubar .app-title {
         font-weight: 700;
         margin-right: 8px;
       }
-      .fabdraw-menubar .spacer {
+      .fabflow-menubar .spacer {
         flex: 1 1 auto;
       }
-      .fabdraw-status {
+      .fabflow-status {
         color: var(--text-muted);
         font-variant-numeric: tabular-nums;
       }
-      [data-theme='metro'] .fabdraw-status {
+      [data-theme='metro'] .fabflow-status {
         color: #eaf4ff;
       }
       /* 菜单栏按钮（扁平、无边框） */
-      .fabdraw-menu-btn {
+      .fabflow-menu-btn {
         padding: 4px 10px;
         border: none;
         background: transparent;
         color: inherit;
         border-radius: var(--radius);
       }
-      .fabdraw-menu-btn:hover:not(:disabled) {
+      .fabflow-menu-btn:hover:not(:disabled) {
         background: var(--btn-hover);
         color: var(--text);
       }
-      [data-theme='metro'] .fabdraw-menu-btn:hover:not(:disabled) {
+      [data-theme='metro'] .fabflow-menu-btn:hover:not(:disabled) {
         background: rgba(255, 255, 255, 0.2);
         color: #ffffff;
       }
 
-      .fabdraw-toolbar {
+      .fabflow-toolbar {
         display: flex;
         align-items: center;
         gap: 8px;
@@ -170,38 +170,38 @@
         border-bottom: 1px solid var(--border);
         background: var(--bar-bg);
       }
-      .fabdraw-toolbar .group {
+      .fabflow-toolbar .group {
         display: flex;
         align-items: center;
         gap: 6px;
       }
-      .fabdraw-toolbar .sep {
+      .fabflow-toolbar .sep {
         width: 1px;
         align-self: stretch;
         background: var(--border);
         margin: 0 2px;
       }
       /* 工具栏按钮 */
-      .fabdraw-tool-btn {
+      .fabflow-tool-btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
       }
-      .fabdraw-tool-btn svg {
+      .fabflow-tool-btn svg {
         width: 16px;
         height: 16px;
         flex: none;
         display: block;
       }
       /* 纯图标按钮：正方形点击区，文字含义由 title 提示 */
-      .fabdraw-icon-btn {
+      .fabflow-icon-btn {
         width: 30px;
         height: 30px;
         padding: 0;
       }
 
       /* 下拉/弹出菜单与弹层 */
-      .fabdraw-overlay {
+      .fabflow-overlay {
         position: fixed;
         left: 0;
         top: 0;
@@ -209,7 +209,7 @@
         bottom: 0;
         z-index: 50;
       }
-      .fabdraw-popup {
+      .fabflow-popup {
         position: fixed;
         min-width: 160px;
         background: var(--panel-bg);
@@ -220,7 +220,7 @@
         padding: 4px 0;
         z-index: 51;
       }
-      .fabdraw-popup button {
+      .fabflow-popup button {
         display: block;
         width: 100%;
         padding: 6px 14px;
@@ -230,30 +230,30 @@
         background: transparent;
         color: var(--text);
       }
-      .fabdraw-popup button:hover:not(:disabled) {
+      .fabflow-popup button:hover:not(:disabled) {
         background: var(--btn-hover);
       }
-      .fabdraw-popup button:disabled {
+      .fabflow-popup button:disabled {
         color: var(--text-muted);
       }
-      .fabdraw-popup .check {
+      .fabflow-popup .check {
         float: right;
         margin-left: 16px;
       }
-      .fabdraw-popup .divider {
+      .fabflow-popup .divider {
         height: 1px;
         background: var(--border);
         margin: 4px 0;
       }
 
       /* 形状选择面板（添加节点） */
-      .fabdraw-shape-grid {
+      .fabflow-shape-grid {
         display: grid;
         grid-template-columns: repeat(2, auto);
         gap: 6px;
         padding: 8px;
       }
-      .fabdraw-popup .fabdraw-shape-card {
+      .fabflow-popup .fabflow-shape-card {
         display: flex;
         align-items: center;
         justify-content: center;
@@ -266,13 +266,13 @@
         color: var(--text);
         cursor: pointer;
       }
-      .fabdraw-popup .fabdraw-shape-card:hover {
+      .fabflow-popup .fabflow-shape-card:hover {
         background: var(--btn-hover);
         border-color: var(--accent);
       }
 
       /* 右侧样式面板 */
-      .fabdraw-style-panel {
+      .fabflow-style-panel {
         flex: 0 0 200px;
         width: 200px;
         border-left: 1px solid var(--border);
@@ -281,23 +281,23 @@
         padding: 10px 12px;
         overflow-y: auto;
       }
-      .fabdraw-style-panel h3 {
+      .fabflow-style-panel h3 {
         margin: 0 0 10px;
         font-size: 13px;
         font-weight: 600;
       }
-      .fabdraw-style-row {
+      .fabflow-style-row {
         display: flex;
         align-items: center;
         gap: 8px;
         margin-bottom: 10px;
       }
-      .fabdraw-style-row label {
+      .fabflow-style-row label {
         flex: 0 0 40px;
         font-size: 12px;
         color: var(--text);
       }
-      .fabdraw-style-row input[type="color"] {
+      .fabflow-style-row input[type="color"] {
         width: 32px;
         height: 24px;
         padding: 0;
@@ -306,45 +306,45 @@
         background: none;
         cursor: pointer;
       }
-      .fabdraw-style-row input[type="color"]::-webkit-color-swatch-wrapper {
+      .fabflow-style-row input[type="color"]::-webkit-color-swatch-wrapper {
         padding: 2px;
       }
-      .fabdraw-style-row input[type="color"]::-webkit-color-swatch {
+      .fabflow-style-row input[type="color"]::-webkit-color-swatch {
         border: none;
         border-radius: calc(var(--radius) - 1px);
       }
-      .fabdraw-style-row input[type="color"]::-moz-color-swatch {
+      .fabflow-style-row input[type="color"]::-moz-color-swatch {
         border: none;
         border-radius: calc(var(--radius) - 1px);
       }
-      .fabdraw-style-row input[type="color"]:disabled {
+      .fabflow-style-row input[type="color"]:disabled {
         opacity: 0.4;
         cursor: default;
       }
-      .fabdraw-style-row input[type="range"] {
+      .fabflow-style-row input[type="range"] {
         flex: 1 1 auto;
         min-width: 0;
       }
-      .fabdraw-style-row input[type="range"]:disabled {
+      .fabflow-style-row input[type="range"]:disabled {
         opacity: 0.4;
       }
-      .fabdraw-style-num {
+      .fabflow-style-num {
         flex: 0 0 20px;
         font-size: 12px;
         text-align: right;
         color: var(--text-muted);
       }
-      .fabdraw-style-disabled {
+      .fabflow-style-disabled {
         opacity: 0.5;
       }
-      .fabdraw-style-hint {
+      .fabflow-style-hint {
         margin: 8px 0 0;
         font-size: 12px;
         color: var(--text-muted);
       }
 
       /* 快捷键帮助面板 */
-      .fabdraw-modal {
+      .fabflow-modal {
         position: fixed;
         z-index: 60;
         left: 50%;
@@ -361,25 +361,25 @@
         max-height: 80vh;
         overflow: auto;
       }
-      .fabdraw-modal h3 {
+      .fabflow-modal h3 {
         margin: 0 0 10px 0;
         font-size: 15px;
       }
-      .fabdraw-modal table {
+      .fabflow-modal table {
         border-collapse: collapse;
         width: 100%;
         font-size: 13px;
       }
-      .fabdraw-modal td {
+      .fabflow-modal td {
         padding: 4px 10px 4px 0;
         vertical-align: top;
       }
-      .fabdraw-modal td.keys {
+      .fabflow-modal td.keys {
         white-space: nowrap;
         color: var(--text-muted);
         font-variant-numeric: tabular-nums;
       }
-      .fabdraw-modal .modal-actions {
+      .fabflow-modal .modal-actions {
         margin-top: 14px;
         text-align: right;
       }
@@ -393,7 +393,7 @@
       }
 
       /* ============ 画布 ============ */
-      .fabdraw-canvas {
+      .fabflow-canvas {
         flex: 1 1 auto;
         width: 100%;
         background: var(--canvas-bg);
@@ -407,24 +407,24 @@
         -moz-user-drag: none;
       }
       /* 画布内所有图元都不参与原生拖拽 */
-      .fabdraw-canvas * {
+      .fabflow-canvas * {
         -webkit-user-drag: none;
         -moz-user-drag: none;
       }
       /* 按钮触发的视图变化：世界变换平滑过渡 */
-      .fabdraw-world-animating {
+      .fabflow-world-animating {
         transition: transform 180ms ease-out;
       }
       /* 空格按住时：抓手光标提示可平移 */
-      .fabdraw-canvas-panning {
+      .fabflow-canvas-panning {
         cursor: grab;
       }
       /* 正在平移 / 拖拽节点时：抓取中 */
-      .fabdraw-canvas-dragging {
+      .fabflow-canvas-dragging {
         cursor: grabbing !important;
       }
       /* 网格点颜色随主题（CSS 规则可使用 var()，优先级高于 SVG presentation 属性）。 */
-      .fabdraw-grid-dot {
+      .fabflow-grid-dot {
         fill: var(--grid-dot);
       }
     </style>

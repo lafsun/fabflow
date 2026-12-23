@@ -1,7 +1,7 @@
-module FabDraw.Rendering.SvgRenderer
+module FabFlow.Rendering.SvgRenderer
 
-open FabDraw.Core.Geometry
-open FabDraw.Core.Diagram
+open FabFlow.Core.Geometry
+open FabFlow.Core.Diagram
 open Feliz
 
 /// 把语义形状编译成 SVG 图元（DSL → SVG 的映射层）。
@@ -237,7 +237,7 @@ let arrowDefs () =
     Svg.defs [
         svg.children [
             Svg.marker [
-                svg.id "fabdraw-arrow"
+                svg.id "fabflow-arrow"
                 svg.viewBox (0, 0, 10, 10)
                 svg.markerWidth 8
                 svg.markerHeight 8
@@ -297,7 +297,7 @@ let renderEdge
                 svg.stroke e.style.stroke
                 svg.strokeWidth e.style.strokeWidth
                 svg.custom ("vectorEffect", "non-scaling-stroke")
-                svg.custom ("markerEnd", "url(#fabdraw-arrow)")
+                svg.custom ("markerEnd", "url(#fabflow-arrow)")
                 svg.custom ("pointerEvents", "none")
             ]
             // 标签：曲线中点居中，白色描边 halo 保证在线段上可读；
@@ -535,7 +535,7 @@ let gridDefs (spacing: int) (world: {| zoom: float; offset: Vec2 |}) =
     // 用 pattern 实现，平移时跟随世界坐标；zoom 由外层 <g> 统一处理。
     let size = float spacing
     Svg.pattern [
-        svg.id "fabdraw-grid"
+        svg.id "fabflow-grid"
         svg.width size
         svg.height size
         svg.custom ("patternUnits", "userSpaceOnUse")
@@ -550,7 +550,7 @@ let gridDefs (spacing: int) (world: {| zoom: float; offset: Vec2 |}) =
                 svg.r 1
                 // 颜色通过 CSS class 跟随 UI 主题变量（CSS 中的 fill 支持 var()，
                 // 且优先级高于 presentation 属性）。
-                svg.custom ("className", "fabdraw-grid-dot")
+                svg.custom ("className", "fabflow-grid-dot")
             ]
         ]
     ]

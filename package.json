@@ -1,13 +1,13 @@
 {
-  "name": "fabdraw",
+  "name": "fabflow",
   "private": true,
   "version": "0.0.1",
   "type": "module",
   "scripts": {
-    "fable": "dotnet fable watch FabDraw.fsproj --noGitignore",
+    "fable": "dotnet fable watch FabFlow.fsproj --noGitignore",
     "vite": "vite",
-    "dev": "dotnet fable watch FabDraw.fsproj --noGitignore --verbose --run vite",
-    "build": "dotnet fable FabDraw.fsproj --noGitignore --outDir dist/fable && vite build",
+    "dev": "dotnet fable watch FabFlow.fsproj --noGitignore --verbose --run vite",
+    "build": "dotnet fable FabFlow.fsproj --noGitignore --outDir dist/fable && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

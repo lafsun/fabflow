@@ -1,4 +1,4 @@
-module FabDraw.Core.Geometry
+module FabFlow.Core.Geometry
 
 /// 二维向量/点。不可变，所有变换返回新值。
 type Vec2 =
